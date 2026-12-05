@@ -1,4 +1,5 @@
-import type { Hole, RoundState, Shot } from './types';
+import type { Hole, Lie, RoundState, Shot } from './types';
+import { BLANK_DISTANCE } from './types';
 
 /**
  * The scoring rules, in one place. Every screen, the save API and the CSV all
@@ -13,6 +14,9 @@ import type { Hole, RoundState, Shot } from './types';
 export type SGCategory = 'Tee' | 'Approach' | 'Short Game' | 'Putting';
 
 export const SG_CATEGORIES: readonly SGCategory[] = ['Tee', 'Approach', 'Short Game', 'Putting'];
+
+/** Shots from this close (in yards) and not on the green are "around the green". */
+export const AROUND_GREEN_MAX_YARDS = 30;
 
 /** The strokes actually played on a hole: every entry except the in-the-hole marker. */
 export function getStrokes(hole: Hole): Shot[] {
@@ -46,18 +50,25 @@ export function isGreenInRegulation(hole: Hole): boolean {
   return getHoleScore(hole) - getHolePutts(hole) <= hole.par - 2;
 }
 
-/** Strokes gained category of a shot, by the lie it was played from. */
-export function getShotCategory(shot: Pick<Shot, 'lie'>): SGCategory {
-  switch (shot.lie) {
-    case 'Tee':
-      return 'Tee';
-    case 'Green':
-      return 'Putting';
-    case 'Sand':
-      return 'Short Game';
-    default:
-      return 'Approach';
-  }
+/**
+ * Standard strokes gained categories:
+ * - Off the tee: tee shots on par 4s and 5s. A par-3 tee shot is an approach.
+ * - Putting: anything played from the green.
+ * - Around the green: any other shot from 30 yards or closer.
+ * - Approach: everything else.
+ * A sand shot with no distance entered is taken to be a greenside bunker.
+ */
+export function getShotCategory(
+  shot: Pick<Shot, 'lie' | 'startDistance'>,
+  par: number
+): SGCategory {
+  const lie: Lie = shot.lie;
+  if (lie === 'Green') return 'Putting';
+  if (lie === 'Tee') return par >= 4 ? 'Tee' : 'Approach';
+
+  const known = shot.startDistance !== BLANK_DISTANCE && shot.startDistance > 0;
+  if (known) return shot.startDistance <= AROUND_GREEN_MAX_YARDS ? 'Short Game' : 'Approach';
+  return lie === 'Sand' ? 'Short Game' : 'Approach';
 }
 
 /** Strokes gained per category for a round. */
@@ -66,7 +77,7 @@ export function getSgByCategoryForRound(state: RoundState): Record<SGCategory, n
   for (const hole of state.holes) {
     for (const shot of getStrokes(hole)) {
       if (shot.strokesGained != null) {
-        acc[getShotCategory(shot)] += shot.strokesGained;
+        acc[getShotCategory(shot, hole.par)] += shot.strokesGained;
       }
     }
   }
