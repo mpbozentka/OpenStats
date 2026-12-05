@@ -12,6 +12,8 @@ import {
 import { deleteCourse, getSavedCourses, saveCourse } from '@/lib/courses-storage';
 import { getBaseline, setBaseline } from '@/lib/prefs';
 import { cn } from '@/lib/utils';
+import { ConfirmDialog } from './confirm-dialog';
+import { PAR_OPTIONS, Segmented } from './segmented';
 import {
   ArrowLeft,
   Check,
@@ -30,7 +32,25 @@ type CourseSetupProps = {
   onCancel?: () => void;
 };
 
-const HOLE_COUNT_OPTIONS = [9, 18] as const;
+const HOLE_COUNT_OPTIONS = [
+  { value: 9, label: '9' },
+  { value: 18, label: '18' },
+] as const;
+
+const BASELINE_OPTIONS = [
+  { value: 'Male', label: "Men's" },
+  { value: 'Female', label: "Women's" },
+] as const;
+
+/** Keep only digits, so a stray letter can never become a NaN yardage. */
+const digitsOnly = (raw: string, maxLength: number) => raw.replace(/\D/g, '').slice(0, maxLength);
+
+/** Digits with at most one decimal point, for course rating. */
+const decimalOnly = (raw: string) => {
+  const cleaned = raw.replace(/[^\d.]/g, '');
+  const [whole, ...rest] = cleaned.split('.');
+  return (rest.length > 0 ? `${whole}.${rest.join('')}` : whole).slice(0, 5);
+};
 
 export function CourseSetup({ onCourseReady, onCancel }: CourseSetupProps) {
   const [step, setStep] = useState<Step>('pick');
@@ -62,8 +82,7 @@ export function CourseSetup({ onCourseReady, onCancel }: CourseSetupProps) {
   };
 
   return (
-    <div className="ground ground-open">
-      <div className="mx-auto flex min-h-screen w-full max-w-lg flex-col px-5 pb-10 pt-8">
+    <div className="screen pt-safe mx-auto flex max-w-lg flex-col px-5 pb-10">
         <Header
           onBack={
             step === 'pick'
@@ -107,7 +126,6 @@ export function CourseSetup({ onCourseReady, onCancel }: CourseSetupProps) {
         {step === 'full' && (
           <FullSetupForm onCreate={handleCreated} gender={gender} onGenderChange={changeGender} />
         )}
-      </div>
     </div>
   );
 }
@@ -119,15 +137,15 @@ function Header({ title, onBack }: { title: string; onBack?: () => void }) {
         <button
           type="button"
           onClick={onBack}
-          className="glass-well focus-glass flex size-10 shrink-0 items-center justify-center text-white/80 transition-colors hover:text-white"
+          className="btn-icon focus-glass"
           aria-label="Go back"
         >
           <ArrowLeft className="size-4" />
         </button>
       )}
-      <div>
-        <p className="label-micro">OpenStats</p>
-        <h1 className="font-display text-2xl font-bold tracking-tight">{title}</h1>
+      <div className="min-w-0">
+        <p className="label-micro">New round</p>
+        <h1 className="truncate font-display text-2xl font-bold tracking-tight">{title}</h1>
       </div>
     </header>
   );
@@ -150,14 +168,18 @@ function CoursePicker({
   gender: Gender;
   onGenderChange: (g: Gender) => void;
 }) {
+  const [pendingDelete, setPendingDelete] = useState<CourseProfile | null>(null);
+
   return (
-    <div className="flex flex-col gap-3 animate-rise">
+    <div className="flex animate-rise flex-col gap-3">
+      <p className="mb-1 text-white/70">Pick the course you&apos;re playing today.</p>
+
       {courses.map((course) => (
-        <div key={course.id} className="glass glass-hover group flex items-center gap-3 p-4">
+        <div key={course.id} className="glass glass-hover flex items-center gap-1 p-2">
           <button
             type="button"
             onClick={() => onSelect(course)}
-            className="focus-glass flex flex-1 items-center gap-4 text-left"
+            className="focus-glass flex min-w-0 flex-1 items-center gap-4 rounded-2xl p-2 text-left"
           >
             <span className="glass-well flex size-11 shrink-0 items-center justify-center">
               <Flag className="size-5 text-primary" />
@@ -166,14 +188,14 @@ function CoursePicker({
               <span className="block truncate font-display text-lg font-semibold">
                 {course.name}
               </span>
-              <span className="label-micro mt-0.5 block truncate">{describeCourse(course)}</span>
+              <span className="hint mt-0.5 block truncate">{describeCourse(course)}</span>
             </span>
             <ChevronRight className="size-5 shrink-0 text-white/40" />
           </button>
           <button
             type="button"
-            onClick={() => onDelete(course.id)}
-            className="focus-glass shrink-0 rounded-xl p-2 text-white/30 transition-colors hover:bg-loss/15 hover:text-loss"
+            onClick={() => setPendingDelete(course)}
+            className="focus-glass flex size-11 shrink-0 items-center justify-center rounded-xl text-white/35 transition-colors hover:bg-loss/15 hover:text-loss"
             aria-label={`Delete ${course.name}`}
           >
             <Trash2 className="size-4" />
@@ -184,13 +206,33 @@ function CoursePicker({
       <button
         type="button"
         onClick={onAdd}
-        className="focus-glass flex items-center justify-center gap-2 rounded-3xl border border-dashed border-white/25 py-5 font-semibold text-white/70 transition-colors hover:border-white/40 hover:text-white"
+        className="focus-glass flex items-center justify-center gap-2 rounded-3xl border border-dashed border-white/25 py-5 font-semibold text-white/70 transition-colors hover:border-white/45 hover:bg-white/[0.04] hover:text-white"
       >
         <Plus className="size-4" />
         Add a course
       </button>
 
       <BaselineToggle value={gender} onChange={onGenderChange} />
+
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingDelete(null);
+        }}
+        title="Delete this course?"
+        description={
+          <>
+            <span className="font-semibold text-white">{pendingDelete?.name}</span> will be removed
+            from this device. Rounds you already saved are not affected.
+          </>
+        }
+        confirmLabel="Delete course"
+        destructive
+        onConfirm={() => {
+          if (pendingDelete) onDelete(pendingDelete.id);
+          setPendingDelete(null);
+        }}
+      />
     </div>
   );
 }
@@ -199,8 +241,8 @@ function CoursePicker({
 
 function ModeChooser({ onQuick, onFull }: { onQuick: () => void; onFull: () => void }) {
   return (
-    <div className="flex flex-col gap-4 animate-rise">
-      <p className="mb-1 text-white/70">
+    <div className="flex animate-rise flex-col gap-4">
+      <p className="mb-1 text-pretty leading-relaxed text-white/70">
         OpenStats ships with no course data. Set your course up however suits you — strokes gained
         works either way, because it&apos;s calculated from each shot, not from the scorecard.
       </p>
@@ -269,13 +311,22 @@ function Field({
     <label className="block">
       <span className="label-micro-strong mb-2 block">{label}</span>
       {children}
-      {hint && <span className="label-micro mt-1.5 block normal-case tracking-normal">{hint}</span>}
+      {hint && <span className="hint mt-2 block">{hint}</span>}
     </label>
   );
 }
 
-const inputClass =
-  'w-full rounded-2xl border border-white/15 bg-black/25 px-4 py-3 text-white placeholder:text-white/30 outline-none transition-colors focus:border-accent/70 focus:bg-black/35';
+/** Same look as Field, for controls that are not a single input. */
+function FieldGroup({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div>
+      <span className="label-micro-strong mb-2 block">{label}</span>
+      {children}
+    </div>
+  );
+}
+
+const inputClass = 'field-input';
 
 /* -------------------------------------------------------------- quick start */
 
@@ -302,7 +353,7 @@ function QuickStartForm({
   };
 
   return (
-    <form onSubmit={submit} className="flex flex-col gap-5 animate-rise">
+    <form onSubmit={submit} className="flex animate-rise flex-col gap-5">
       <div className="glass-strong flex flex-col gap-5 p-6">
         <Field label="Course name">
           <input
@@ -310,32 +361,30 @@ function QuickStartForm({
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="Municipal Links"
+            autoComplete="off"
+            enterKeyHint="next"
+            maxLength={60}
             autoFocus
           />
         </Field>
 
-        <Field label="Holes">
-          <div className="segmented">
-            {HOLE_COUNT_OPTIONS.map((n) => (
-              <button
-                key={n}
-                type="button"
-                className="segmented-item"
-                data-active={holeCount === n}
-                onClick={() => setHoleCount(n)}
-              >
-                {n}
-              </button>
-            ))}
-          </div>
-        </Field>
+        <FieldGroup label="Holes">
+          <Segmented
+            label="Number of holes"
+            options={HOLE_COUNT_OPTIONS}
+            value={holeCount}
+            onChange={setHoleCount}
+          />
+        </FieldGroup>
 
-        <Field label="Tee" hint="Optional — whatever you call them at your course.">
+        <Field label="Tee" hint="Optional. Whatever your course calls them.">
           <input
             className={inputClass}
             value={teeName}
             onChange={(e) => setTeeName(e.target.value)}
             placeholder="Blue"
+            autoComplete="off"
+            maxLength={24}
           />
         </Field>
       </div>
@@ -344,7 +393,7 @@ function QuickStartForm({
 
       <SaveToggle checked={persist} onChange={setPersist} />
 
-      <p className="label-micro leading-relaxed normal-case tracking-normal">
+      <p className="hint px-1">
         Every hole starts as a par 4 with no yardage. You can change both on the hole itself while
         you play.
       </p>
@@ -411,7 +460,7 @@ function FullSetupForm({
   };
 
   return (
-    <form onSubmit={submit} className="flex flex-col gap-5 animate-rise">
+    <form onSubmit={submit} className="flex animate-rise flex-col gap-5">
       <div className="glass-strong flex flex-col gap-5 p-6">
         <Field label="Course name">
           <input
@@ -419,25 +468,21 @@ function FullSetupForm({
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="Municipal Links"
+            autoComplete="off"
+            enterKeyHint="next"
+            maxLength={60}
             autoFocus
           />
         </Field>
 
-        <Field label="Holes">
-          <div className="segmented">
-            {HOLE_COUNT_OPTIONS.map((n) => (
-              <button
-                key={n}
-                type="button"
-                className="segmented-item"
-                data-active={holeCount === n}
-                onClick={() => setCount(n)}
-              >
-                {n}
-              </button>
-            ))}
-          </div>
-        </Field>
+        <FieldGroup label="Holes">
+          <Segmented
+            label="Number of holes"
+            options={HOLE_COUNT_OPTIONS}
+            value={holeCount}
+            onChange={setCount}
+          />
+        </FieldGroup>
 
         <div className="grid grid-cols-3 gap-3">
           <Field label="Tee">
@@ -446,13 +491,15 @@ function FullSetupForm({
               value={teeName}
               onChange={(e) => setTeeName(e.target.value)}
               placeholder="Blue"
+              autoComplete="off"
+              maxLength={24}
             />
           </Field>
           <Field label="Rating">
             <input
               className={inputClass}
               value={rating}
-              onChange={(e) => setRating(e.target.value)}
+              onChange={(e) => setRating(decimalOnly(e.target.value))}
               placeholder="71.2"
               inputMode="decimal"
             />
@@ -461,7 +508,7 @@ function FullSetupForm({
             <input
               className={inputClass}
               value={slope}
-              onChange={(e) => setSlope(e.target.value)}
+              onChange={(e) => setSlope(digitsOnly(e.target.value, 3))}
               placeholder="128"
               inputMode="numeric"
             />
@@ -473,47 +520,49 @@ function FullSetupForm({
       <div className="glass-strong overflow-hidden">
         <div className="flex items-baseline justify-between border-b border-white/10 px-5 py-4">
           <h2 className="label-micro-strong">Scorecard</h2>
-          <p className="label-micro">
+          <p className="label-micro tabular">
             Par {totalPar}
             {totalYards > 0 && ` · ${totalYards.toLocaleString()} yds`}
           </p>
         </div>
 
-        <div className="grid grid-cols-[2.5rem_1fr_1fr] gap-2 px-5 pb-2 pt-4">
-          <span className="label-micro">#</span>
+        <div className={cn(SCORECARD_GRID, 'px-5 pb-2 pt-4')}>
+          <span className="label-micro">Hole</span>
           <span className="label-micro">Par</span>
-          <span className="label-micro">Yards</span>
+          <span className="label-micro text-center">Yards</span>
         </div>
 
         <div className="flex flex-col gap-2 px-5 pb-5">
           {holes.map((hole, i) => (
-            <div key={hole.holeNumber} className="grid grid-cols-[2.5rem_1fr_1fr] items-center gap-2">
-              <span className="font-mono text-sm text-white/50 tabular">{hole.holeNumber}</span>
-              <div className="segmented !gap-0.5 !p-0.5">
-                {[3, 4, 5].map((p) => (
-                  <button
-                    key={p}
-                    type="button"
-                    className="segmented-item !px-1 !py-1.5 !text-[0.7rem]"
-                    data-active={hole.par === p}
-                    onClick={() => updateHole(i, { par: p })}
-                  >
-                    {p}
-                  </button>
-                ))}
+            <React.Fragment key={hole.holeNumber}>
+              <div className={cn(SCORECARD_GRID, 'items-center')}>
+                <span className="font-mono text-sm text-white/55 tabular">{hole.holeNumber}</span>
+                <Segmented
+                  compact
+                  label={`Hole ${hole.holeNumber} par`}
+                  options={PAR_OPTIONS}
+                  value={hole.par}
+                  onChange={(par) => updateHole(i, { par })}
+                />
+                <input
+                  className="field-input !rounded-xl !px-3 !py-2 text-center font-mono tabular placeholder:!text-white/25"
+                  value={hole.yardage ?? ''}
+                  onChange={(e) => {
+                    const v = digitsOnly(e.target.value, 3);
+                    updateHole(i, { yardage: v === '' ? null : Number(v) });
+                  }}
+                  placeholder="—"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  enterKeyHint="next"
+                  aria-label={`Hole ${hole.holeNumber} yardage`}
+                />
               </div>
-              <input
-                className="w-full rounded-xl border border-white/15 bg-black/25 px-3 py-2 text-center font-mono text-sm text-white tabular placeholder:text-white/25 outline-none transition-colors focus:border-accent/70"
-                value={hole.yardage ?? ''}
-                onChange={(e) => {
-                  const v = e.target.value.trim();
-                  updateHole(i, { yardage: v === '' ? null : Number(v) });
-                }}
-                placeholder="—"
-                inputMode="numeric"
-                aria-label={`Hole ${hole.holeNumber} yardage`}
-              />
-            </div>
+              {/* Out and In, the way a paper card totals each nine. */}
+              {holes.length === 18 && (i === 8 || i === 17) && (
+                <NineTotal label={i === 8 ? 'Out' : 'In'} holes={holes.slice(i - 8, i + 1)} />
+              )}
+            </React.Fragment>
           ))}
         </div>
       </div>
@@ -529,6 +578,25 @@ function FullSetupForm({
   );
 }
 
+const SCORECARD_GRID = 'grid grid-cols-[2.25rem_minmax(0,1.15fr)_minmax(0,1fr)] gap-3';
+
+function NineTotal({ label, holes }: { label: string; holes: HoleTemplate[] }) {
+  const par = holes.reduce((sum, h) => sum + (h.par || 0), 0);
+  const yards = holes.reduce((sum, h) => sum + (h.yardage ?? 0), 0);
+  return (
+    <div
+      className={cn(
+        SCORECARD_GRID,
+        'my-1 items-center rounded-xl bg-white/[0.06] py-2.5 font-mono text-sm font-semibold tabular'
+      )}
+    >
+      <span className="label-micro-strong pl-2.5 !tracking-[0.1em]">{label}</span>
+      <span className="text-center">{par}</span>
+      <span className="text-center text-white/75">{yards > 0 ? yards.toLocaleString() : '—'}</span>
+    </div>
+  );
+}
+
 /** Which Broadie baseline the round is scored against. */
 function BaselineToggle({
   value,
@@ -539,23 +607,14 @@ function BaselineToggle({
 }) {
   return (
     <div className="glass p-4">
-      <p className="label-micro-strong mb-1">Strokes gained baseline</p>
-      <p className="label-micro mb-3 normal-case tracking-normal">
-        The reference set your shots are scored against.
-      </p>
-      <div className="segmented">
-        {(['Male', 'Female'] as const).map((g) => (
-          <button
-            key={g}
-            type="button"
-            className="segmented-item"
-            data-active={value === g}
-            onClick={() => onChange(g)}
-          >
-            {g === 'Male' ? "Men's" : "Women's"}
-          </button>
-        ))}
-      </div>
+      <p className="label-micro-strong mb-1.5">Strokes gained baseline</p>
+      <p className="hint mb-3">The reference set your shots are scored against.</p>
+      <Segmented
+        label="Strokes gained baseline"
+        options={BASELINE_OPTIONS}
+        value={value}
+        onChange={onChange}
+      />
     </div>
   );
 }
@@ -570,8 +629,10 @@ function SaveToggle({
   return (
     <button
       type="button"
+      role="switch"
+      aria-checked={checked}
       onClick={() => onChange(!checked)}
-      className="glass focus-glass flex items-center gap-3 p-4 text-left"
+      className="glass glass-hover focus-glass flex items-center gap-3 p-4 text-left"
     >
       <span
         className={cn(
@@ -583,7 +644,7 @@ function SaveToggle({
       </span>
       <span>
         <span className="block text-sm font-semibold">Save this course</span>
-        <span className="label-micro normal-case tracking-normal">
+        <span className="hint mt-0.5 block">
           Kept on this device so you can pick it next time.
         </span>
       </span>

@@ -43,16 +43,6 @@ function randIn(rng: () => number, min: number, max: number): number {
   return min + rng() * (max - min);
 }
 
-function choose<T>(rng: () => number, options: T[], weights: number[]): T {
-  const total = weights.reduce((a, b) => a + b, 0);
-  let u = rng() * total;
-  for (let i = 0; i < options.length; i++) {
-    u -= weights[i];
-    if (u <= 0) return options[i];
-  }
-  return options[options.length - 1];
-}
-
 function calculateStrokesGainedForHole(hole: Hole, g: Gender): Hole {
   if (hole.shots.length < 2) {
     return { ...hole, shots: hole.shots.map((s) => ({ ...s, strokesGained: undefined })) };
@@ -84,282 +74,172 @@ function calculateStrokesGainedForHole(hole: Hole, g: Gender): Hole {
 
 type Lie = Shot['lie'];
 
+const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n));
+
+/** Chance of holing a putt from this many feet, for a good club golfer. */
+const MAKE_BY_FEET: [number, number][] = [
+  [1, 0.999], [2, 0.985], [3, 0.94], [4, 0.85], [5, 0.74], [6, 0.64], [7, 0.56],
+  [8, 0.49], [9, 0.43], [10, 0.38], [12, 0.3], [15, 0.22], [20, 0.14], [25, 0.1],
+  [30, 0.07], [40, 0.04], [60, 0.02], [90, 0.01],
+];
+
+function makeProbability(feet: number): number {
+  if (feet <= MAKE_BY_FEET[0][0]) return MAKE_BY_FEET[0][1];
+  for (let i = 1; i < MAKE_BY_FEET.length; i++) {
+    const [d1, p1] = MAKE_BY_FEET[i - 1];
+    const [d2, p2] = MAKE_BY_FEET[i];
+    if (feet <= d2) return p1 + ((feet - d1) / (d2 - d1)) * (p2 - p1);
+  }
+  return MAKE_BY_FEET[MAKE_BY_FEET.length - 1][1];
+}
+
+function clubFor(lie: Lie, yards: number): string {
+  if (yards <= 40) return lie === 'Fairway' ? 'PW' : 'SW';
+  if (yards >= 235) return '3w';
+  if (yards >= 215) return '5w';
+  if (yards >= 200) return '4i';
+  if (yards >= 187) return '5i';
+  if (yards >= 174) return '6i';
+  if (yards >= 161) return '7i';
+  if (yards >= 148) return '8i';
+  if (yards >= 135) return '9i';
+  if (yards >= 118) return 'PW';
+  if (yards >= 98) return 'GW';
+  if (yards >= 75) return 'SW';
+  return 'LW';
+}
+
 /**
- * Build one hole with realistic driver (275±15 yds, 60% fairway / 36% rough / 4% sand),
- * approach (60% on green 30±25 ft, 40% miss 25±10 yds even F/R/S), and putts.
- * Target strokes is the desired total for this hole.
+ * Play one hole shot by shot. Nothing about the score is decided up front:
+ * each shot's result is drawn from odds that depend on the distance, the lie
+ * and `skill` (0 to 1), so fairways, greens, putts and the score all come out
+ * of the same story and always agree with each other.
  */
-function buildHoleShotsRealistic(
-  roundSeed: number,
-  holeIndex: number,
-  par: number,
-  yardage: number,
-  targetStrokes: number
-): Shot[] {
-  const rng = createSeededRandom(roundSeed * 1000 + holeIndex * 37);
+function playHole(rng: () => number, par: number, yardage: number, skill: number): Shot[] {
   const shots: Shot[] = [];
+  const add = (lie: Lie, yards: number, club?: string) =>
+    shots.push({ shotNumber: shots.length + 1, startDistance: yards, lie, club });
 
-  // --- Tee shot ---
-  shots.push({
-    shotNumber: 1,
-    startDistance: yardage,
-    lie: 'Tee',
-    club: 'Dr',
-  });
+  let lie: Lie = 'Tee';
+  let yards = yardage;
 
-  let strokeCount = 1;
-  let currentLie = 'Tee' as Lie;
-  let currentYards = yardage;
+  // Tee to green. The stroke limit only guards against an endless loop.
+  while (lie !== 'Green' && shots.length < 9) {
+    if (lie === 'Tee' && par >= 4) {
+      add('Tee', yards, 'Dr');
+      const fairwayOdds = 0.46 + 0.2 * skill;
+      const u = rng();
+      const next: Lie =
+        u < fairwayOdds ? 'Fairway' : u < fairwayOdds + (1 - fairwayOdds) * 0.88 ? 'Rough' : 'Sand';
+      const drive = randIn(rng, 246, 280) + 12 * skill - (next === 'Fairway' ? 0 : 10);
+      yards = Math.max(40, Math.round(yards - drive));
+      lie = next;
+      continue;
+    }
 
-  if (par === 3) {
-    // Par 3: tee shot is the "approach" — 60% on green at 30±25 ft, 40% miss at 25±10 yds (even F/R/S)
-    const mustHitGreen = targetStrokes - strokeCount <= 2;
-    const hitGreen = mustHitGreen || rng() < 0.6;
-    if (hitGreen) {
-      const feet = Math.max(5, Math.min(55, randIn(rng, 30 - 25, 30 + 25)));
-      currentYards = feet / 3;
-      currentLie = 'Green';
-      shots.push({
-        shotNumber: 2,
-        startDistance: currentYards,
-        lie: 'Green',
-        club: 'Putter',
-      });
-      strokeCount = 2;
+    // Too far to reach: advance it and leave a wedge.
+    if (yards > 245) {
+      add(lie, yards, lie === 'Sand' ? '7i' : lie === 'Rough' ? '5i' : '3w');
+      const advance =
+        lie === 'Sand' ? randIn(rng, 140, 170) : lie === 'Rough' ? randIn(rng, 170, 200) : randIn(rng, 205, 235);
+      yards = Math.max(55, Math.round(yards - advance));
+      lie = rng() < 0.72 + 0.1 * skill ? 'Fairway' : 'Rough';
+      continue;
+    }
+
+    add(lie, yards, clubFor(lie, yards));
+    const shortShot = yards <= 40;
+    const lieFactor = lie === 'Sand' ? 1.4 : lie === 'Rough' ? 1.15 : 1;
+    const touch = 1.15 - 0.3 * skill;
+
+    let onGreenOdds: number;
+    if (shortShot) {
+      onGreenOdds = (lie === 'Sand' ? 0.82 : lie === 'Rough' ? 0.9 : 0.95) + 0.04 * skill;
     } else {
-      const yards = randIn(rng, 25 - 10, 25 + 10);
-      currentYards = Math.max(15, Math.min(35, yards));
-      currentLie = choose(rng, ['Fairway', 'Rough', 'Sand'] as Lie[], [1 / 3, 1 / 3, 1 / 3]);
-      shots.push({
-        shotNumber: 2,
-        startDistance: currentYards,
-        lie: currentLie,
-        club: currentLie === 'Sand' ? 'SW' : 'PW',
-      });
-      strokeCount = 2;
-      // Chip onto green — land at 15±10 ft
-      const chipFeet = Math.max(5, Math.min(25, randIn(rng, 5, 25)));
-      shots.push({
-        shotNumber: 3,
-        startDistance: chipFeet / 3,
-        lie: 'Green',
-        club: 'Putter',
-      });
-      currentLie = 'Green';
-      currentYards = chipFeet / 3;
-      strokeCount = 3;
+      onGreenOdds = 0.8 - 0.0021 * yards + 0.16 * (skill - 0.5);
+      if (lie === 'Rough') onGreenOdds -= 0.12;
+      if (lie === 'Sand') onGreenOdds -= 0.22;
+      if (lie === 'Tee') onGreenOdds += 0.04;
+      onGreenOdds = clamp(onGreenOdds, 0.08, 0.9);
     }
-  } else {
-    // Par 4/5: driver 275±15, 60% fairway / 36% rough / 4% sand
-    const drive = Math.round(randIn(rng, 275 - 15, 275 + 15));
-    const hitFairway = rng() < 0.6;
-    if (hitFairway) {
-      currentLie = 'Fairway';
+
+    if (rng() < onGreenOdds) {
+      const feet = shortShot
+        ? (2 + yards * 0.3) * randIn(rng, 0.25, 1.75) * lieFactor * touch
+        : yards * 0.17 * randIn(rng, 0.35, 1.65) * lieFactor * touch;
+      yards = clamp(Math.round(feet), 2, 70) / 3;
+      lie = 'Green';
+    } else if (shortShot) {
+      yards = Math.round(randIn(rng, 4, 12));
+      lie = rng() < 0.7 ? 'Rough' : 'Fairway';
     } else {
-      currentLie = rng() < 0.9 ? 'Rough' : 'Sand';
-    }
-    currentYards = Math.max(0, yardage - drive);
-    shots.push({
-      shotNumber: 2,
-      startDistance: currentYards,
-      lie: currentLie,
-      club: currentLie === 'Sand' ? 'SW' : currentYards > 150 ? '5i' : 'PW',
-    });
-    strokeCount = 2;
-
-    // If still far out, add an advance shot (e.g. layup or second to get in range)
-    while (currentYards > 120 && strokeCount < targetStrokes - 2) {
-      const advance = Math.min(currentYards - 50, randIn(rng, 80, 140));
-      currentYards = Math.max(40, currentYards - advance);
-      currentLie = currentLie === 'Sand' ? currentLie : (rng() < 0.85 ? 'Fairway' : 'Rough');
-      shots.push({
-        shotNumber: shots.length + 1,
-        startDistance: Math.round(currentYards),
-        lie: currentLie,
-        club: currentYards > 100 ? '7i' : 'PW',
-      });
-      strokeCount++;
-    }
-
-    // Approach: 60% on green 30±25 ft, 40% miss 25±10 yds (even F/R/S)
-    if ((currentLie as Lie) !== 'Green') {
-      const mustHitGreen = targetStrokes - strokeCount <= 2;
-      const hitGreen = mustHitGreen || rng() < 0.6;
-      if (hitGreen) {
-        const feet = Math.max(5, Math.min(55, randIn(rng, 30 - 25, 30 + 25)));
-        currentYards = feet / 3;
-        currentLie = 'Green';
-        shots.push({
-          shotNumber: shots.length + 1,
-          startDistance: currentYards,
-          lie: 'Green',
-          club: 'Putter',
-        });
-        strokeCount++;
-      } else {
-        const yards = randIn(rng, 25 - 10, 25 + 10);
-        currentYards = Math.max(15, Math.min(35, yards));
-        currentLie = choose(rng, ['Fairway', 'Rough', 'Sand'] as Lie[], [1 / 3, 1 / 3, 1 / 3]);
-        shots.push({
-          shotNumber: shots.length + 1,
-          startDistance: currentYards,
-          lie: currentLie,
-          club: currentLie === 'Sand' ? 'SW' : 'PW',
-        });
-        strokeCount++;
-        // Chip on
-        const chipFeet = Math.max(5, Math.min(25, randIn(rng, 5, 25)));
-        shots.push({
-          shotNumber: shots.length + 1,
-          startDistance: chipFeet / 3,
-          lie: 'Green',
-          club: 'Putter',
-        });
-        currentLie = 'Green';
-        currentYards = chipFeet / 3;
-        strokeCount++;
-      }
+      yards = Math.round(randIn(rng, 8, 30));
+      const u = rng();
+      lie = u < 0.5 ? 'Rough' : u < 0.78 ? 'Fairway' : 'Sand';
     }
   }
 
-  // On the green now. `strokeCount` counts strokes played so far, and the
-  // trailing distance-0 record is a marker rather than a stroke, so the hole
-  // finishes on target with exactly this many more putts.
-  const puttsNeeded = Math.max(0, targetStrokes - strokeCount);
-  for (let p = 0; p < puttsNeeded; p++) {
-    const feet = currentYards * 3;
-    const nextFeet = p === puttsNeeded - 1 ? 2 : Math.max(3, feet * randIn(rng, 0.15, 0.45));
-    currentYards = nextFeet / 3;
-    shots.push({
-      shotNumber: shots.length + 1,
-      startDistance: currentYards,
-      lie: 'Green',
-      club: 'Putter',
-    });
-    strokeCount++;
+  // Putting.
+  let feet = lie === 'Green' ? Math.round(yards * 3) : 20;
+  for (let putts = 1; ; putts++) {
+    add('Green', feet / 3, 'Putter');
+    const makeOdds = Math.min(0.999, makeProbability(feet) * (0.88 + 0.14 * skill));
+    if (putts >= 4 || rng() < makeOdds) break;
+    let leave = feet <= 8 ? randIn(rng, 1, 2.5) : feet * randIn(rng, 0.04, 0.14) * (1.2 - 0.3 * skill);
+    if (feet > 30 && rng() < 0.12) leave = randIn(rng, 5, 9);
+    feet = clamp(Math.round(leave), 1, 12);
   }
 
-  shots.push({
-    shotNumber: shots.length + 1,
-    startDistance: 0,
-    lie: 'Green',
-  });
-
+  // The in-the-hole marker. It is not a stroke.
+  shots.push({ shotNumber: shots.length + 1, startDistance: 0, lie: 'Green' });
   return shots;
 }
 
-function buildRoundFromStrokeCounts(roundIndex: number, strokeCounts: number[]): Hole[] {
+function buildRound(seed: number, skill: number): Hole[] {
   return DEMO_HOLES.map((holeData, idx) => {
-    const yardage = holeData.yardage;
-    const par = holeData.par;
-    const strokes = strokeCounts[idx];
-    const shots = buildHoleShotsRealistic(roundIndex, idx, par, yardage, strokes);
+    const rng = createSeededRandom(seed * 1000 + idx * 37);
     const hole: Hole = {
       holeNumber: idx + 1,
-      par,
-      yardage,
-      shots,
+      par: holeData.par,
+      yardage: holeData.yardage,
+      shots: playHole(rng, holeData.par, holeData.yardage, skill),
       isCompleted: true,
     };
     return calculateStrokesGainedForHole(hole, gender);
   });
 }
 
-// 10 rounds: total scores 68–80. Stroke counts per hole (realistic distribution).
-const DEMO_ROUND_STROKE_COUNTS: number[][] = [
-  [3, 2, 4, 3, 4, 4, 4, 2, 4, 4, 4, 3, 4, 5, 4, 2, 4, 4], // 68
-  [4, 3, 4, 4, 4, 4, 4, 2, 4, 4, 5, 3, 4, 5, 4, 3, 4, 4], // 69
-  [4, 3, 4, 4, 4, 4, 4, 3, 4, 4, 5, 3, 4, 5, 4, 3, 4, 4], // 70
-  [4, 3, 4, 4, 4, 4, 4, 3, 5, 4, 5, 3, 4, 5, 4, 3, 4, 4], // 71
-  [4, 3, 4, 4, 4, 4, 4, 3, 5, 4, 5, 3, 4, 5, 4, 3, 4, 5], // 72
-  [5, 3, 4, 4, 4, 4, 4, 3, 5, 4, 5, 3, 5, 5, 4, 3, 4, 4], // 74
-  [5, 4, 4, 4, 4, 5, 4, 3, 5, 4, 5, 3, 5, 5, 4, 3, 4, 4], // 76
-  [5, 4, 5, 4, 4, 5, 4, 3, 5, 4, 5, 3, 5, 5, 4, 3, 4, 5], // 77
-  [5, 4, 5, 4, 5, 5, 4, 3, 5, 5, 5, 3, 5, 5, 4, 3, 4, 5], // 78
-  [5, 4, 5, 5, 5, 5, 5, 3, 5, 5, 5, 3, 5, 5, 4, 4, 5, 5], // 80
+/**
+ * One entry per demo round, newest first: [seed, skill]. Skill drifts upward
+ * toward the newest rounds so the trend chart shows a golfer getting better.
+ */
+const DEMO_ROUND_PLAN: [number, number][] = [
+  [1, 0.95], [2, 0.85], [3, 0.9], [4, 0.8], [5, 0.8],
+  [6, 0.7], [7, 0.75], [8, 0.65], [9, 0.65], [10, 0.55],
+  [11, 0.6], [12, 0.5], [13, 0.5], [14, 0.4], [15, 0.45],
+  [16, 0.35], [17, 0.35], [18, 0.25], [19, 0.3], [20, 0.2],
 ];
 
-const MAX_TEE_SG_PER_ROUND = 2;
-const MAX_PUTTING_SG_PER_ROUND = 4;
-/** Total strokes gained per round cap. Rough estimate: total SG ≈ course par − 18-hole score − 4. */
-const MAX_TOTAL_SG_PER_ROUND = 8;
+const DEMO_ROUNDS: RoundState[] = DEMO_ROUND_PLAN.map(([seed, skill]) => ({
+  golferName: 'Demo Golfer',
+  gender,
+  course: DEMO_COURSE,
+  holes: buildRound(seed, skill),
+  currentHoleIndex: DEMO_HOLES.length - 1,
+  activeShotIndex: 0,
+  isRoundCompleted: true,
+}));
 
-function capTeeStrokesGained(holes: Hole[]): Hole[] {
-  let totalTeeSG = 0;
-  for (const hole of holes) {
-    const teeShot = hole.shots.find((s) => s.lie === 'Tee' && s.strokesGained !== undefined);
-    if (teeShot?.strokesGained != null) totalTeeSG += teeShot.strokesGained;
-  }
-  if (totalTeeSG <= MAX_TEE_SG_PER_ROUND) return holes;
-  const scale = MAX_TEE_SG_PER_ROUND / totalTeeSG;
-  return holes.map((hole) => ({
-    ...hole,
-    shots: hole.shots.map((shot) => {
-      if (shot.lie !== 'Tee' || shot.strokesGained == null) return shot;
-      return { ...shot, strokesGained: Math.round(shot.strokesGained * scale * 100) / 100 };
-    }),
-  }));
-}
-
-function capPuttingStrokesGained(holes: Hole[]): Hole[] {
-  let totalPuttingSG = 0;
-  for (const hole of holes) {
-    for (const shot of hole.shots) {
-      if (shot.lie === 'Green' && shot.strokesGained != null) totalPuttingSG += shot.strokesGained;
-    }
-  }
-  if (totalPuttingSG <= MAX_PUTTING_SG_PER_ROUND) return holes;
-  const scale = MAX_PUTTING_SG_PER_ROUND / totalPuttingSG;
-  return holes.map((hole) => ({
-    ...hole,
-    shots: hole.shots.map((shot) => {
-      if (shot.lie !== 'Green' || shot.strokesGained == null) return shot;
-      return { ...shot, strokesGained: Math.round(shot.strokesGained * scale * 100) / 100 };
-    }),
-  }));
-}
-
-function capTotalStrokesGained(holes: Hole[]): Hole[] {
-  let totalSG = 0;
-  for (const hole of holes) {
-    for (const shot of hole.shots) {
-      if (shot.strokesGained != null) totalSG += shot.strokesGained;
-    }
-  }
-  if (totalSG <= MAX_TOTAL_SG_PER_ROUND) return holes;
-  const scale = MAX_TOTAL_SG_PER_ROUND / totalSG;
-  return holes.map((hole) => ({
-    ...hole,
-    shots: hole.shots.map((shot) => {
-      if (shot.strokesGained == null) return shot;
-      return { ...shot, strokesGained: Math.round(shot.strokesGained * scale * 100) / 100 };
-    }),
-  }));
-}
-
-const DEMO_ROUNDS: RoundState[] = DEMO_ROUND_STROKE_COUNTS.map((counts, roundIndex) => {
-  const holes = capTotalStrokesGained(
-    capPuttingStrokesGained(capTeeStrokesGained(buildRoundFromStrokeCounts(roundIndex, counts)))
-  );
-  return {
-    golferName: 'Demo Golfer',
-    gender,
-    course: DEMO_COURSE,
-    holes,
-    currentHoleIndex: 17,
-    activeShotIndex: 0,
-    isRoundCompleted: true,
-  };
-});
+export const DEMO_ROUND_COUNT = DEMO_ROUNDS.length;
 
 /**
- * Returns one of 10 demo rounds (total scores 68–80) with realistic lies and distances.
- * Driver 275±15 yds, 60% fairway / 36% rough / 4% sand; approach 60% GIR 30±25 ft, 40% miss 25±10 yds.
+ * Returns one of the demo rounds (index 0 is the newest). Each is a full,
+ * internally consistent round: the score is the number of strokes in it.
  */
 export function getDemoRoundState(roundIndex?: number): RoundState {
   const index =
     roundIndex !== undefined
-      ? Math.max(0, Math.min(9, Math.floor(roundIndex)))
-      : Math.floor(Math.random() * 10);
+      ? clamp(Math.floor(roundIndex), 0, DEMO_ROUNDS.length - 1)
+      : Math.floor(Math.random() * DEMO_ROUNDS.length);
   return DEMO_ROUNDS[index];
 }
