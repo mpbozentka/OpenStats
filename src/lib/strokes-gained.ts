@@ -186,5 +186,5 @@ export function getExpectedStrokes(lie: Lie, distance: number, gender: Gender = 
   const strokesRange = upperBound.strokes - lowerBound.strokes;
   const distanceRatio = (distance - lowerBound.distance) / distanceRange;
 
-  return lowerBound.strokes + strokesRange * (1-distanceRatio);
+  return lowerBound.strokes + strokesRange * distanceRatio;
 }
