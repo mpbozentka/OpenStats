@@ -71,7 +71,7 @@ CLERK_SECRET_KEY=sk_...`}
 }
 
 function AuthedApp() {
-  const { isSignedIn, isLoaded } = useUser();
+  const { isSignedIn, isLoaded, user } = useUser();
   const { state, dispatch } = useRound();
   const [isClient, setIsClient] = React.useState(false);
   const [tab, setTab] = React.useState<Tab>('stats');
@@ -86,7 +86,12 @@ function AuthedApp() {
   const handleCourseReady = (course: CourseProfile, gender: Gender) => {
     dispatch({
       type: 'START_ROUND',
-      payload: { golferName: state.golferName ?? 'Golfer', gender, course },
+      // The name is what the CSV export puts in its Golfer column.
+      payload: {
+        golferName: user?.fullName || user?.firstName || state.golferName || 'Golfer',
+        gender,
+        course,
+      },
     });
     setShowCourseSetup(false);
     setTab('play');
@@ -133,7 +138,10 @@ function AuthedApp() {
       {screen === 'landing' && <LandingScreen />}
 
       {screen === 'summary' && (
-        <RoundSummary onNewRound={() => dispatch({ type: 'RESET_ROUND' })} />
+        <RoundSummary
+          onNewRound={() => dispatch({ type: 'RESET_ROUND' })}
+          onResume={() => setTab('play')}
+        />
       )}
 
       {screen === 'setup' && (

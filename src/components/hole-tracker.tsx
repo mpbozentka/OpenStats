@@ -41,6 +41,12 @@ export function HoleTracker({ onExit }: HoleTrackerProps) {
     setReviewing(false);
   }, [state.currentHoleIndex]);
 
+  // Reopening a hole from the review list puts it back into play.
+  const holeIsCompleted = currentHole?.isCompleted ?? false;
+  useEffect(() => {
+    if (!holeIsCompleted) setReviewing(false);
+  }, [holeIsCompleted]);
+
   if (!currentHole) return null;
 
   const holeCount = state.course.holeCount;
@@ -52,7 +58,8 @@ export function HoleTracker({ onExit }: HoleTrackerProps) {
   const safeActiveIndex = Math.min(Math.max(activeShotIndex, 0), Math.max(lastEditableIndex, 0));
   const activeShot = currentHole.shots[safeActiveIndex];
   const onLatestShot = safeActiveIndex === lastShotIndex;
-  const canHoleOut = !isHoledOut && onLatestShot && activeShot?.lie === 'Green';
+  // Any shot can go in: a putt, a chip-in, or a hole-out from the fairway.
+  const canHoleOut = !isHoledOut && onLatestShot;
 
   const strokes = holeStrokes(currentHole);
   const toPar = strokes - currentHole.par;

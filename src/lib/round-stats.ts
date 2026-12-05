@@ -1,4 +1,5 @@
-import type { RoundState, Hole } from './types';
+import type { RoundState } from './types';
+import { getHolePutts, isGreenInRegulation } from './scoring';
 import type { SavedRound } from './rounds-storage';
 
 /**
@@ -31,14 +32,6 @@ function applyFilter(rounds: SavedRound[], filter: DashboardFilter): SavedRound[
   return list;
 }
 
-function getHoleScore(hole: Hole): number {
-  return hole.isCompleted ? hole.shots.length - 1 : hole.shots.length;
-}
-
-function getHolePutts(hole: Hole): number {
-  return hole.shots.filter((s) => s.lie === 'Green').length;
-}
-
 /** Fairway in Regulation: only Par 4 and Par 5. Hit = second shot was from Fairway. */
 export function getFIRForRound(state: RoundState): { hit: number; total: number; percentage: number } {
   let hit = 0;
@@ -54,15 +47,17 @@ export function getFIRForRound(state: RoundState): { hit: number; total: number;
   return { hit, total, percentage };
 }
 
-/** Green in Regulation: on putting surface in (Par - 2) strokes or less. GIR = (HoleScore - HolePutts) <= (Par - 2). */
+/**
+ * Greens in regulation, out of the holes that were finished. A hole still in
+ * progress can't be judged, so it is left out of both numbers.
+ */
 export function getGIRForRound(state: RoundState): { hit: number; total: number } {
   let hit = 0;
-  const total = state.holes.length;
+  let total = 0;
   for (const hole of state.holes) {
-    const score = getHoleScore(hole);
-    const putts = getHolePutts(hole);
-    const strokesToReachGreen = score - putts;
-    if (strokesToReachGreen <= hole.par - 2) hit += 1;
+    if (!hole.isCompleted) continue;
+    total += 1;
+    if (isGreenInRegulation(hole)) hit += 1;
   }
   return { hit, total };
 }

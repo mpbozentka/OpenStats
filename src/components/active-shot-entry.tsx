@@ -4,7 +4,7 @@ import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { useRound } from '@/context/round-context';
 import type { Hole, Shot, Lie, Club } from '@/lib/types';
 import { CLUBS, BLANK_DISTANCE } from '@/lib/types';
-import { Delete, Flag, Minus, MoreHorizontal, Pencil, Plus, Trash2 } from 'lucide-react';
+import { Delete, Flag, Minus, MoreHorizontal, Pencil, Plus, Trash2, Undo2 } from 'lucide-react';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -111,13 +111,17 @@ export function ActiveShotEntry({ currentHole, activeShot, activeShotIndex }: Ac
   );
 
   const handleLieChange = (lie: Lie) => {
-    dispatch({ type: 'UPDATE_SHOT', payload: { shotIndex: activeShotIndex, shot: { lie } } });
-    if (lie === 'Green') {
-      dispatch({
-        type: 'UPDATE_SHOT',
-        payload: { shotIndex: activeShotIndex, shot: { club: 'Putter' } },
-      });
+    const toGreen = lie === 'Green';
+    const shot: Partial<Shot> & { units?: 'yards' | 'feet' } = { lie };
+    if (toGreen) shot.club = 'Putter';
+    // Distances are yards off the green and feet on it. Moving on or off the
+    // green keeps the number that was typed and changes its unit, so "24"
+    // then "Green" is 24 feet, not 72.
+    if (toGreen !== isGreen && displayStr !== '') {
+      shot.startDistance = parseInt(displayStr, 10);
+      shot.units = toGreen ? 'feet' : 'yards';
     }
+    dispatch({ type: 'UPDATE_SHOT', payload: { shotIndex: activeShotIndex, shot } });
   };
 
   const handleClubChange = (club: Club) => {
@@ -147,6 +151,8 @@ export function ActiveShotEntry({ currentHole, activeShot, activeShotIndex }: Ac
     }
     const nextStr = displayStr === '' || displayStr === '0' ? key : displayStr + key;
     const next = parseInt(nextStr, 10);
+    // A leading zero is not a distance (zero means "in the hole").
+    if (next === 0) return;
     if (next <= 999) {
       setDisplayStr(nextStr);
       applyDistance(next);
@@ -291,12 +297,20 @@ export function ActiveShotEntry({ currentHole, activeShot, activeShotIndex }: Ac
               return (
                 <li
                   key={idx}
-                  className="flex items-center gap-3 rounded-2xl border border-dashed border-primary/35 px-3.5 py-3 text-primary"
+                  className="flex items-center gap-3 rounded-2xl border border-dashed border-primary/35 py-1.5 pl-3.5 pr-1.5 text-primary"
                 >
                   <span className="flex size-8 shrink-0 items-center justify-center rounded-xl bg-primary/15">
                     <Flag className="size-3.5" />
                   </span>
-                  <span className="text-sm font-semibold">In the hole</span>
+                  <span className="flex-1 text-sm font-semibold">In the hole</span>
+                  <button
+                    type="button"
+                    onClick={() => dispatch({ type: 'REOPEN_HOLE' })}
+                    className="focus-glass flex h-10 items-center gap-1.5 rounded-xl px-3 text-sm font-medium text-white/60 transition-colors hover:bg-white/10 hover:text-white"
+                  >
+                    <Undo2 className="size-3.5" />
+                    Not holed
+                  </button>
                 </li>
               );
             }

@@ -1,47 +1,9 @@
 import type { RoundState } from './types';
-import type { Lie } from './types';
 
-export type SGCategory = 'Tee' | 'Approach' | 'Short Game' | 'Putting';
-
-const getCategory = (lie: Lie): SGCategory => {
-  switch (lie) {
-    case 'Tee':
-      return 'Tee';
-    case 'Fairway':
-    case 'Rough':
-      return 'Approach';
-    case 'Sand':
-      return 'Short Game';
-    case 'Green':
-      return 'Putting';
-    default:
-      return 'Approach';
-  }
-};
-
-/** Returns strokes gained per category for a round (for trends / averages). */
-export function getSgByCategoryForRound(state: RoundState): Record<SGCategory, number> {
-  const acc: Record<SGCategory, number> = { Tee: 0, Approach: 0, 'Short Game': 0, Putting: 0 };
-  for (const hole of state.holes) {
-    for (const shot of hole.shots) {
-      if (shot.lie && shot.strokesGained != null) {
-        acc[getCategory(shot.lie)] += shot.strokesGained;
-      }
-    }
-  }
-  return acc;
-}
-
-export function computeRoundStats(state: RoundState): { totalScore: number; totalSG: number } {
-  const playedHoles = state.holes;
-  const totalScore = playedHoles.reduce(
-    (sum, hole) => sum + (hole.isCompleted ? hole.shots.length - 1 : hole.shots.length),
-    0
-  );
-  const sgByCategory = getSgByCategoryForRound(state);
-  const totalSG = Object.values(sgByCategory).reduce((sum, val) => sum + val, 0);
-  return { totalScore, totalSG };
-}
+// The scoring rules live in ./scoring. Re-exported here because the stats
+// screens and the save API have always imported them from this module.
+export { computeRoundStats, getSgByCategoryForRound } from './scoring';
+export type { SGCategory } from './scoring';
 
 export type SavedRound = {
   date: string; // ISO
@@ -87,7 +49,15 @@ export async function saveRound(roundState: RoundState): Promise<void> {
     body: JSON.stringify(roundState),
   });
   if (!res.ok) {
+    // The API answers with { error: "..." }. Surface the sentence, not the JSON.
     const text = await res.text();
-    throw new Error(text || res.statusText);
+    let message = text || res.statusText;
+    try {
+      const parsed = JSON.parse(text);
+      if (typeof parsed?.error === 'string') message = parsed.error;
+    } catch {
+      // Not JSON; the raw text is the best there is.
+    }
+    throw new Error(message);
   }
 }

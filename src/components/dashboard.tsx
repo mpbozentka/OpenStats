@@ -9,8 +9,13 @@ import {
   type SavedRound,
   type SGCategory,
 } from '@/lib/rounds-storage';
-import { getFIRForRounds, getGIRForRounds, getPuttsForRounds } from '@/lib/round-stats';
-import { getDemoRoundState } from '@/lib/demo-round';
+import {
+  getFIRForRounds,
+  getGIRForRounds,
+  getPuttsForRounds,
+  isCompleteRound,
+} from '@/lib/round-stats';
+import { DEMO_ROUND_COUNT, getDemoRoundState } from '@/lib/demo-round';
 import {
   LineChart,
   Line,
@@ -156,10 +161,14 @@ export function Dashboard({ onStartRound }: DashboardProps) {
     [avgByCategory]
   );
 
+  // A round that stopped after 12 holes has a score of 50-something. Averaging
+  // that in with full rounds says nothing, so only complete rounds count here,
+  // the same rule the fairways, greens and putts tiles use.
   const avgScore = useMemo(() => {
-    if (displayedRounds.length === 0) return null;
-    const total = displayedRounds.reduce((s, r) => s + r.totalScore, 0);
-    return Math.round((total / displayedRounds.length) * 10) / 10;
+    const complete = displayedRounds.filter(isCompleteRound);
+    if (complete.length === 0) return null;
+    const total = complete.reduce((s, r) => s + computeRoundStats(r.roundState).totalScore, 0);
+    return Math.round((total / complete.length) * 10) / 10;
   }, [displayedRounds]);
 
   const firAgg = useMemo(() => getFIRForRounds(displayedRounds), [displayedRounds]);
@@ -287,11 +296,12 @@ export function Dashboard({ onStartRound }: DashboardProps) {
   const generateDemoRounds = useCallback((): SavedRound[] => {
     const baseDate = new Date();
     // Newest first, the same order /api/rounds returns.
-    return Array.from({ length: 20 }, (_, i) => {
-      const state = getDemoRoundState(i % 10);
+    return Array.from({ length: DEMO_ROUND_COUNT }, (_, i) => {
+      const state = getDemoRoundState(i);
       const { totalScore, totalSG } = computeRoundStats(state);
       const date = new Date(baseDate);
-      date.setDate(date.getDate() - i);
+      // About two rounds a week.
+      date.setDate(date.getDate() - 2 - i * 4);
       return { date: date.toISOString(), totalScore, totalSG, roundState: state };
     });
   }, []);
@@ -303,7 +313,7 @@ export function Dashboard({ onStartRound }: DashboardProps) {
       return;
     }
     setUseDemoStats(true);
-    setDemoRounds((prev) => (prev.length === 20 ? prev : generateDemoRounds()));
+    setDemoRounds((prev) => (prev.length === DEMO_ROUND_COUNT ? prev : generateDemoRounds()));
   }, [useDemoStats, generateDemoRounds]);
 
   const worstCategory = useMemo(() => {
