@@ -40,6 +40,13 @@ const getInitialHole = (holeIndex: number, course: CourseProfile): Hole => {
   };
 };
 
+/**
+ * Where to land on a hole: the latest shot of one still in progress (so the
+ * next tap adds a shot), the first shot of a finished one.
+ */
+const landingShotIndex = (hole: Hole | undefined): number =>
+  !hole || hole.isCompleted ? 0 : hole.shots.length - 1;
+
 const emptyState: RoundState = {
   golferName: null,
   gender: 'Male',
@@ -56,7 +63,12 @@ const calculateStrokesGainedForHole = (hole: Hole, gender: Gender): Hole => {
   const shotsWithSG = hole.shots.map((shot, index) => {
     if (shot.startDistance === 0) return shot;
     if (shot.startDistance === BLANK_DISTANCE) return { ...shot, strokesGained: undefined };
-    if (index === hole.shots.length - 1 && !hole.isCompleted) return shot;
+    // The latest shot of a hole in progress has no result yet. Clearing it
+    // matters: after a later shot is deleted or a hole is reopened, this shot
+    // would otherwise keep the value it had when something followed it.
+    if (index === hole.shots.length - 1 && !hole.isCompleted) {
+      return { ...shot, strokesGained: undefined };
+    }
 
     const nextShot = hole.shots[index + 1];
     if (nextShot && nextShot.startDistance === BLANK_DISTANCE) return { ...shot, strokesGained: undefined };
@@ -81,7 +93,7 @@ const calculateStrokesGainedForHole = (hole: Hole, gender: Gender): Hole => {
 };
 
 
-type Action =
+export type RoundAction =
   | { type: 'START_ROUND'; payload: { golferName: string; gender: Gender; course: CourseProfile } }
   | { type: 'UPDATE_YARDAGE'; payload: number }
   | { type: 'UPDATE_PAR'; payload: number }
@@ -93,10 +105,12 @@ type Action =
   | { type: 'SET_ACTIVE_SHOT'; payload: number }
   | { type: 'REMOVE_SHOT'; payload: number }
   | { type: 'END_ROUND' }
+  | { type: 'RESUME_ROUND' }
+  | { type: 'REOPEN_HOLE' }
   | { type: 'RESET_ROUND' }
   | { type: 'LOAD_STATE'; payload: RoundState };
 
-const roundReducer = (state: RoundState, action: Action): RoundState => {
+export const roundReducer = (state: RoundState, action: RoundAction): RoundState => {
   switch (action.type) {
     case 'LOAD_STATE':
       return action.payload;
@@ -175,13 +189,20 @@ const roundReducer = (state: RoundState, action: Action): RoundState => {
       let currentHole = { ...newHoles[state.currentHoleIndex] };
       const newShots = [...currentHole.shots];
 
-      let updatedShotData = { ...newShots[shotIndex], ...shot };
+      // `units` only says how to read the incoming distance. It is not part
+      // of a shot, so it must not be stored (or saved) with one.
+      const { units, ...patch } = shot;
+      let updatedShotData: Shot = { ...newShots[shotIndex], ...patch };
 
-      if (shot.startDistance !== undefined) {
-        const distNum = typeof shot.startDistance === 'string' ? parseFloat(shot.startDistance) : shot.startDistance;
+      if (patch.startDistance !== undefined) {
+        const distNum = typeof patch.startDistance === 'string' ? parseFloat(patch.startDistance) : patch.startDistance;
         if (!isNaN(distNum)) {
-          if (shot.units) {
-            updatedShotData.startDistance = shot.units === 'feet' ? distNum / 3 : distNum;
+          if (distNum <= 0) {
+            // Zero is reserved for the in-the-hole marker, so a stroke can
+            // never be stored at zero. Treat it as "not entered".
+            updatedShotData.startDistance = BLANK_DISTANCE;
+          } else if (units) {
+            updatedShotData.startDistance = units === 'feet' ? distNum / 3 : distNum;
           } else {
             updatedShotData.startDistance = distNum;
           }
@@ -248,7 +269,11 @@ const roundReducer = (state: RoundState, action: Action): RoundState => {
     case 'PREVIOUS_HOLE': {
       const prevHoleIndex = state.currentHoleIndex - 1;
       if (prevHoleIndex < 0) return state;
-      return { ...state, currentHoleIndex: prevHoleIndex, activeShotIndex: 0 };
+      return {
+        ...state,
+        currentHoleIndex: prevHoleIndex,
+        activeShotIndex: landingShotIndex(state.holes[prevHoleIndex]),
+      };
     }
 
     case 'NEXT_HOLE': {
@@ -266,7 +291,7 @@ const roundReducer = (state: RoundState, action: Action): RoundState => {
         ...state,
         holes: newHoles,
         currentHoleIndex: nextHoleIndex,
-        activeShotIndex: 0
+        activeShotIndex: landingShotIndex(newHoles[nextHoleIndex]),
       };
     }
 
@@ -276,6 +301,31 @@ const roundReducer = (state: RoundState, action: Action): RoundState => {
 
     case 'END_ROUND': {
       return { ...state, isRoundCompleted: true };
+    }
+
+    // Back from the summary into the round, on the hole it was left on.
+    case 'RESUME_ROUND': {
+      if (!state.golferName || state.holes.length === 0) return state;
+      const index = Math.min(state.currentHoleIndex, state.holes.length - 1);
+      return {
+        ...state,
+        isRoundCompleted: false,
+        currentHoleIndex: index,
+        activeShotIndex: landingShotIndex(state.holes[index]),
+      };
+    }
+
+    // Undo "holed out": drop the in-the-hole marker so more shots can be added.
+    case 'REOPEN_HOLE': {
+      const hole = state.holes[state.currentHoleIndex];
+      if (!hole?.isCompleted || hole.shots.length < 2) return state;
+      const reopened = calculateStrokesGainedForHole(
+        { ...hole, shots: hole.shots.slice(0, -1), isCompleted: false },
+        state.gender
+      );
+      const newHoles = [...state.holes];
+      newHoles[state.currentHoleIndex] = reopened;
+      return { ...state, holes: newHoles, activeShotIndex: reopened.shots.length - 1 };
     }
 
     case 'RESET_ROUND': {
@@ -290,7 +340,7 @@ const roundReducer = (state: RoundState, action: Action): RoundState => {
 
 const RoundContext = createContext<{
   state: RoundState;
-  dispatch: React.Dispatch<Action>;
+  dispatch: React.Dispatch<RoundAction>;
 } | undefined>(undefined);
 
 export const RoundProvider = ({ children }: { children: ReactNode }) => {

@@ -1,15 +1,22 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useRound } from '@/context/round-context';
+import type { Hole } from '@/lib/types';
 import { ActiveShotEntry } from './active-shot-entry';
+import { ConfirmDialog } from './confirm-dialog';
+import { PAR_OPTIONS, Segmented } from './segmented';
+import { SgValue } from './stat-primitives';
+import { formatToPar, scoreTone, TONE_TEXT } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import {
+  ArrowRight,
   BarChart3,
   Check,
   ChevronLeft,
   ChevronRight,
   Flag,
+  Pencil,
   X,
 } from 'lucide-react';
 
@@ -18,44 +25,82 @@ type HoleTrackerProps = {
   onExit?: () => void;
 };
 
+const holeStrokes = (hole: Hole) =>
+  hole.isCompleted ? hole.shots.length - 1 : hole.shots.length;
+
 export function HoleTracker({ onExit }: HoleTrackerProps) {
   const { state, dispatch } = useRound();
+  const [confirmEnd, setConfirmEnd] = useState(false);
+  const [reviewing, setReviewing] = useState(false);
+
   const currentHole = state.holes[state.currentHoleIndex];
   const activeShotIndex = state.activeShotIndex;
-  const activeShot = currentHole?.shots[activeShotIndex];
+
+  // Reviewing is per hole: moving on always lands on the normal view.
+  useEffect(() => {
+    setReviewing(false);
+  }, [state.currentHoleIndex]);
+
+  // Reopening a hole from the review list puts it back into play.
+  const holeIsCompleted = currentHole?.isCompleted ?? false;
+  useEffect(() => {
+    if (!holeIsCompleted) setReviewing(false);
+  }, [holeIsCompleted]);
 
   if (!currentHole) return null;
 
-  const handleAddShot = () => dispatch({ type: 'ADD_SHOT' });
+  const holeCount = state.course.holeCount;
+  const isLastHole = state.currentHoleIndex === holeCount - 1;
+  const isHoledOut = currentHole.isCompleted;
+  const lastShotIndex = currentHole.shots.length - 1;
+  // A finished hole ends with the "in the hole" entry, which is not editable.
+  const lastEditableIndex = isHoledOut ? lastShotIndex - 1 : lastShotIndex;
+  const safeActiveIndex = Math.min(Math.max(activeShotIndex, 0), Math.max(lastEditableIndex, 0));
+  const activeShot = currentHole.shots[safeActiveIndex];
+  const onLatestShot = safeActiveIndex === lastShotIndex;
+  // Any shot can go in: a putt, a chip-in, or a hole-out from the fairway.
+  const canHoleOut = !isHoledOut && onLatestShot;
+
+  const strokes = holeStrokes(currentHole);
+  const toPar = strokes - currentHole.par;
+  const holeSG = currentHole.shots.reduce((sum, s) => sum + (s.strokesGained ?? 0), 0);
+  const showEditor = !isHoledOut || reviewing;
+
   const handleHoleOut = () => {
     dispatch({ type: 'HOLE_OUT' });
     dispatch({ type: 'NEXT_HOLE' });
   };
 
-  const holeCount = state.course.holeCount;
-  const isLastHole = state.currentHoleIndex === holeCount - 1;
-  const isHoledOut = currentHole.isCompleted;
-  const canHoleOut =
-    activeShot?.lie === 'Green' &&
-    !isHoledOut &&
-    activeShotIndex === currentHole.shots.length - 1;
+  const startReview = () => {
+    dispatch({ type: 'SET_ACTIVE_SHOT', payload: 0 });
+    setReviewing(true);
+  };
 
-  const strokes = isHoledOut ? currentHole.shots.length - 1 : currentHole.shots.length;
-  const toPar = strokes - currentHole.par;
+  const everyHolePlayed =
+    state.holes.length === holeCount && state.holes.every((h) => h.isCompleted);
+  const finishRound = () => {
+    if (everyHolePlayed) dispatch({ type: 'END_ROUND' });
+    else setConfirmEnd(true);
+  };
 
   return (
-    <div className="ground ground-play">
-      <div className="mx-auto flex min-h-screen w-full max-w-lg flex-col px-4 pb-10 pt-6">
+    <>
+      <div
+        className={cn(
+          'screen pt-safe mx-auto flex max-w-lg flex-col px-4',
+          showEditor ? 'pb-36' : 'pb-10'
+        )}
+      >
         {/* Course + exit */}
-        <header className="mb-5 flex items-center justify-between gap-3">
+        <header className="mb-4 flex items-center justify-between gap-3">
           <div className="min-w-0">
             <p className="label-micro truncate">
               {state.course.name}
               {state.course.teeName && ` · ${state.course.teeName}`}
             </p>
-            <h1 className="font-display text-xl font-bold tracking-tight">
+            <h1 className="mt-0.5 font-display text-2xl font-bold leading-tight tracking-tight tabular">
               Hole {currentHole.holeNumber}
-              <span className="text-white/40"> / {holeCount}</span>
+              <span className="text-base font-semibold text-white/45"> of {holeCount}</span>
             </h1>
           </div>
           <div className="flex items-center gap-2">
@@ -63,7 +108,7 @@ export function HoleTracker({ onExit }: HoleTrackerProps) {
               <button
                 type="button"
                 onClick={onExit}
-                className="glass-well focus-glass flex size-10 items-center justify-center text-white/70 transition-colors hover:text-white"
+                className="btn-icon focus-glass"
                 aria-label="View stats"
               >
                 <BarChart3 className="size-4" />
@@ -71,8 +116,8 @@ export function HoleTracker({ onExit }: HoleTrackerProps) {
             )}
             <button
               type="button"
-              onClick={() => dispatch({ type: 'END_ROUND' })}
-              className="glass-well focus-glass flex size-10 items-center justify-center text-white/70 transition-colors hover:text-loss"
+              onClick={() => setConfirmEnd(true)}
+              className="btn-icon focus-glass hover:!text-loss"
               aria-label="End round"
             >
               <X className="size-4" />
@@ -80,12 +125,7 @@ export function HoleTracker({ onExit }: HoleTrackerProps) {
           </div>
         </header>
 
-        {/* Hole strip */}
-        <HoleStrip
-          holeCount={holeCount}
-          currentIndex={state.currentHoleIndex}
-          holes={state.holes}
-        />
+        <HoleStrip holeCount={holeCount} currentIndex={state.currentHoleIndex} holes={state.holes} />
 
         {/* Par / yardage — editable, because the golfer owns the card */}
         <HoleFacts
@@ -94,31 +134,34 @@ export function HoleTracker({ onExit }: HoleTrackerProps) {
           strokes={strokes}
           toPar={toPar}
           shotCount={currentHole.shots.length}
+          yardageLocked={currentHole.shots.length > 1}
           onPar={(p) => dispatch({ type: 'UPDATE_PAR', payload: p })}
           onYardage={(y) => dispatch({ type: 'UPDATE_YARDAGE', payload: y })}
         />
 
-        <main className="mt-5 flex-1">
-          {!isHoledOut ? (
+        <main className="mt-4 flex-1">
+          {showEditor && activeShot ? (
             <ActiveShotEntry
               currentHole={currentHole}
-              activeShot={activeShot!}
-              activeShotIndex={activeShotIndex}
-              onAddShot={handleAddShot}
-              onHoleOut={handleHoleOut}
-              canHoleOut={canHoleOut}
+              activeShot={activeShot}
+              activeShotIndex={safeActiveIndex}
             />
           ) : (
-            <div className="glass-strong flex flex-col items-center gap-6 p-10 text-center animate-rise">
+            <div className="glass-strong flex animate-rise flex-col items-center gap-6 px-8 py-10 text-center">
               <span className="flex size-16 items-center justify-center rounded-full bg-primary/20 text-primary">
                 <Check className="size-8" strokeWidth={3} />
               </span>
               <div>
                 <p className="label-micro">Hole {currentHole.holeNumber} complete</p>
-                <p className="stat-figure mt-2">{strokes}</p>
-                <p className="stat-unit mt-2">
-                  {toPar === 0 ? 'Par' : toPar > 0 ? `+${toPar}` : toPar}
+                <p className="stat-figure mt-3">{strokes}</p>
+                <p className={cn('stat-unit mt-2.5', TONE_TEXT[scoreTone(toPar)])}>
+                  {toPar === 0 ? 'Par' : `${formatToPar(toPar)} to par`}
                 </p>
+              </div>
+
+              <div className="glass-well flex w-full items-center justify-between px-4 py-3">
+                <span className="label-micro">Strokes gained</span>
+                <SgValue value={holeSG} className="font-mono text-sm font-semibold" />
               </div>
 
               <div className="flex w-full flex-col gap-3">
@@ -134,18 +177,14 @@ export function HoleTracker({ onExit }: HoleTrackerProps) {
                 ) : (
                   <button
                     type="button"
-                    onClick={() => dispatch({ type: 'END_ROUND' })}
+                    onClick={finishRound}
                     className="btn-solid focus-glass flex items-center justify-center gap-2 py-4 text-lg"
                   >
                     <Flag className="size-5" />
                     Finish round
                   </button>
                 )}
-                <button
-                  type="button"
-                  onClick={() => dispatch({ type: 'SET_ACTIVE_SHOT', payload: 0 })}
-                  className="btn-glass focus-glass py-3"
-                >
+                <button type="button" onClick={startReview} className="btn-glass focus-glass py-3.5">
                   Review shots
                 </button>
               </div>
@@ -159,26 +198,89 @@ export function HoleTracker({ onExit }: HoleTrackerProps) {
             type="button"
             onClick={() => dispatch({ type: 'PREVIOUS_HOLE' })}
             disabled={state.currentHoleIndex === 0}
-            className="btn-glass focus-glass flex items-center gap-1.5 px-5 py-3 text-sm disabled:opacity-30"
+            className="btn-glass focus-glass flex h-11 items-center gap-1.5 pl-3.5 pr-5 text-sm"
           >
             <ChevronLeft className="size-4" />
-            Prev
+            Prev hole
           </button>
           <button
             type="button"
-            onClick={() => dispatch({ type: 'NEXT_HOLE' })}
-            className="btn-glass focus-glass flex items-center gap-1.5 px-5 py-3 text-sm"
+            onClick={isLastHole ? finishRound : () => dispatch({ type: 'NEXT_HOLE' })}
+            className="btn-glass focus-glass flex h-11 items-center gap-1.5 pl-5 pr-3.5 text-sm"
           >
-            {isLastHole ? 'Finish' : 'Next'}
+            {isLastHole ? 'Finish round' : 'Next hole'}
             <ChevronRight className="size-4" />
           </button>
         </div>
       </div>
-    </div>
+
+      {/* Pinned actions: the one or two buttons pressed after every shot. */}
+      {showEditor && (
+        <div className="pb-safe pointer-events-none fixed inset-x-0 bottom-0 z-40 px-4 pt-2">
+          <div className="glass-bar pointer-events-auto mx-auto flex w-full max-w-lg gap-2 p-2">
+            {reviewing ? (
+              <button
+                type="button"
+                onClick={() => setReviewing(false)}
+                className="btn-solid focus-glass flex h-14 flex-1 items-center justify-center gap-2 text-lg"
+              >
+                <Check className="size-5" strokeWidth={2.5} />
+                Done reviewing
+              </button>
+            ) : !onLatestShot ? (
+              <button
+                type="button"
+                onClick={() => dispatch({ type: 'SET_ACTIVE_SHOT', payload: lastShotIndex })}
+                className="btn-solid focus-glass flex h-14 flex-1 items-center justify-center gap-2 text-lg"
+              >
+                <Check className="size-5" strokeWidth={2.5} />
+                Done editing
+              </button>
+            ) : (
+              <>
+                {canHoleOut && (
+                  <button
+                    type="button"
+                    onClick={handleHoleOut}
+                    className="btn-glass focus-glass flex h-14 flex-1 items-center justify-center gap-2 text-base"
+                  >
+                    <Flag className="size-4" />
+                    Holed out
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => dispatch({ type: 'ADD_SHOT' })}
+                  className="btn-solid focus-glass flex h-14 flex-1 items-center justify-center gap-2 text-lg"
+                >
+                  Next shot
+                  <ArrowRight className="size-5" />
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={confirmEnd}
+        onOpenChange={setConfirmEnd}
+        title="End this round?"
+        description={
+          <>
+            You&apos;re on hole {currentHole.holeNumber} of {holeCount}. Ending now takes you to the
+            round summary, and you won&apos;t be able to add more shots.
+          </>
+        }
+        confirmLabel="End round"
+        cancelLabel="Keep playing"
+        onConfirm={() => dispatch({ type: 'END_ROUND' })}
+      />
+    </>
   );
 }
 
-/** Dots for every hole: filled once played, ringed for the current one. */
+/** Every hole at a glance: amber is the one being played, colour is the result. */
 function HoleStrip({
   holeCount,
   currentIndex,
@@ -186,23 +288,49 @@ function HoleStrip({
 }: {
   holeCount: number;
   currentIndex: number;
-  holes: { isCompleted: boolean }[];
+  holes: Hole[];
 }) {
+  const scrollerRef = useRef<HTMLDivElement>(null);
+
+  // Keep the current hole centred; an 18-hole strip is wider than a phone.
+  useEffect(() => {
+    const scroller = scrollerRef.current;
+    const current = scroller?.querySelector<HTMLElement>('[data-current="true"]');
+    if (!scroller || !current) return;
+    scroller.scrollTo({
+      left: Math.max(0, current.offsetLeft - scroller.clientWidth / 2 + current.clientWidth / 2),
+      behavior: 'smooth',
+    });
+  }, [currentIndex]);
+
   return (
-    <div className="glass-well mb-4 flex items-center gap-1 overflow-x-auto p-2 hide-scrollbar">
+    <div
+      ref={scrollerRef}
+      className="glass-well hide-scrollbar relative mb-3 flex items-center gap-1 overflow-x-auto p-1.5"
+      role="img"
+      aria-label={`Hole ${currentIndex + 1} of ${holeCount}`}
+    >
       {Array.from({ length: holeCount }, (_, i) => {
-        const done = holes[i]?.isCompleted;
+        const hole = holes[i];
         const current = i === currentIndex;
+        const done = hole?.isCompleted;
+        const tone = done ? scoreTone(holeStrokes(hole) - hole.par) : null;
         return (
           <span
             key={i}
+            data-current={current}
+            aria-hidden
             className={cn(
-              'flex h-7 min-w-7 shrink-0 items-center justify-center rounded-lg font-mono text-[0.6875rem] font-semibold tabular transition-colors',
+              'flex h-8 min-w-8 flex-1 shrink-0 items-center justify-center rounded-[0.6rem] font-mono text-xs font-semibold tabular transition-colors duration-300',
               current
-                ? 'bg-accent text-accent-foreground'
-                : done
-                  ? 'bg-primary/25 text-primary'
-                  : 'text-white/30'
+                ? 'bg-accent text-accent-foreground shadow-sm'
+                : tone === 'gain'
+                  ? 'bg-gain/20 text-gain'
+                  : tone === 'loss'
+                    ? 'bg-loss/20 text-loss'
+                    : tone === 'even'
+                      ? 'bg-white/[0.12] text-white/80'
+                      : 'text-white/30'
             )}
           >
             {i + 1}
@@ -219,6 +347,7 @@ function HoleFacts({
   strokes,
   toPar,
   shotCount,
+  yardageLocked,
   onPar,
   onYardage,
 }: {
@@ -227,11 +356,13 @@ function HoleFacts({
   strokes: number;
   toPar: number;
   shotCount: number;
+  /** The tee shot's distance is the yardage, so it is fixed once shot 2 exists. */
+  yardageLocked: boolean;
   onPar: (p: number) => void;
   onYardage: (y: number) => void;
 }) {
-  const [editingYards, setEditingYards] = React.useState(false);
-  const [draft, setDraft] = React.useState('');
+  const [editingYards, setEditingYards] = useState(false);
+  const [draft, setDraft] = useState('');
 
   const commit = () => {
     const n = parseInt(draft, 10);
@@ -240,43 +371,42 @@ function HoleFacts({
     setDraft('');
   };
 
+  const yardsText = yardage ?? <span className="font-light text-white/25">–</span>;
+
   return (
-    <div className="glass grid grid-cols-3 divide-x divide-white/10 p-4">
+    <div className="glass grid grid-cols-[1.25fr_1fr_1fr] divide-x divide-white/10 px-4 py-3.5">
       {/* Par */}
       <div className="pr-3">
-        <p className="label-micro mb-2">Par</p>
-        <div className="segmented !gap-0.5 !p-0.5">
-          {[3, 4, 5].map((p) => (
-            <button
-              key={p}
-              type="button"
-              className="segmented-item !px-1 !py-1 !text-[0.7rem]"
-              data-active={par === p}
-              onClick={() => onPar(p)}
-            >
-              {p}
-            </button>
-          ))}
-        </div>
+        <p className="label-micro mb-1.5">Par</p>
+        <Segmented compact label="Par" options={PAR_OPTIONS} value={par} onChange={onPar} />
       </div>
 
       {/* Yardage */}
       <div className="px-3">
-        <p className="label-micro mb-1">Yards</p>
+        <p className="label-micro mb-1.5">Yards</p>
         {editingYards ? (
           <input
             autoFocus
             value={draft}
-            onChange={(e) => setDraft(e.target.value)}
+            onChange={(e) => setDraft(e.target.value.replace(/\D/g, '').slice(0, 3))}
             onBlur={commit}
             onKeyDown={(e) => {
               if (e.key === 'Enter') commit();
-              if (e.key === 'Escape') setEditingYards(false);
+              if (e.key === 'Escape') {
+                setEditingYards(false);
+                setDraft('');
+              }
             }}
             inputMode="numeric"
-            className="w-full rounded-lg border border-accent/60 bg-black/30 px-2 py-1 font-display text-2xl font-bold tabular outline-none"
+            pattern="[0-9]*"
+            enterKeyHint="done"
+            className="h-9 w-full rounded-lg border border-accent/60 bg-black/30 px-2 font-display text-2xl font-bold tabular outline-none"
             aria-label="Hole yardage"
           />
+        ) : yardageLocked ? (
+          <p className="flex h-9 items-center font-display text-2xl font-bold tabular">
+            {yardsText}
+          </p>
         ) : (
           <button
             type="button"
@@ -284,26 +414,23 @@ function HoleFacts({
               setDraft(yardage ? String(yardage) : '');
               setEditingYards(true);
             }}
-            className="focus-glass font-display text-2xl font-bold tabular text-left transition-colors hover:text-accent"
+            className="focus-glass group -mx-1 flex h-9 items-center gap-1.5 rounded-lg px-1 text-left font-display text-2xl font-bold tabular transition-colors hover:text-accent"
+            aria-label={yardage ? `Hole yardage ${yardage}, tap to change` : 'Set hole yardage'}
           >
-            {yardage ?? <span className="text-white/30">—</span>}
+            {yardsText}
+            <Pencil className="size-3 text-white/35 transition-colors group-hover:text-accent" />
           </button>
         )}
       </div>
 
       {/* Live score */}
       <div className="pl-3">
-        <p className="label-micro mb-1">Strokes</p>
-        <p className="font-display text-2xl font-bold tabular">
-          {shotCount > 1 || strokes > 1 ? strokes : '—'}
+        <p className="label-micro mb-1.5">Strokes</p>
+        <p className="flex h-9 items-baseline gap-1.5 font-display text-2xl font-bold leading-9 tabular">
+          {shotCount > 1 || strokes > 1 ? strokes : <span className="font-light text-white/25">–</span>}
           {shotCount > 1 && (
-            <span
-              className={cn(
-                'ml-1.5 font-mono text-xs font-medium',
-                toPar > 0 ? 'text-loss' : toPar < 0 ? 'text-gain' : 'text-white/50'
-              )}
-            >
-              {toPar === 0 ? 'E' : toPar > 0 ? `+${toPar}` : toPar}
+            <span className={cn('font-mono text-xs font-medium', TONE_TEXT[scoreTone(toPar)])}>
+              {formatToPar(toPar)}
             </span>
           )}
         </p>

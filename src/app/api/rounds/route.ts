@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { auth } from '@clerk/nextjs/server';
 import { getSupabaseServer } from '@/lib/supabase-server';
-import { computeRoundStats } from '@/lib/rounds-storage';
+import { computeRoundStats, getSgByCategoryForRound } from '@/lib/scoring';
 import { getFIRForRound, getGIRForRound, getPuttsForRound } from '@/lib/round-stats';
 import type { RoundState } from '@/lib/types';
 
@@ -49,14 +49,25 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const roundState = (await request.json()) as RoundState;
-    const { totalScore, totalSG } = computeRoundStats(roundState);
+    const roundState = (await request.json().catch(() => null)) as RoundState | null;
+    if (!roundState || !Array.isArray(roundState.holes)) {
+      return NextResponse.json({ error: 'That does not look like a round.' }, { status: 400 });
+    }
+    const { totalScore, totalSG, holesCompleted } = computeRoundStats(roundState);
+    if (holesCompleted === 0) {
+      return NextResponse.json(
+        { error: 'Finish at least one hole before saving the round.' },
+        { status: 400 }
+      );
+    }
     const fir = getFIRForRound(roundState);
     const gir = getGIRForRound(roundState);
     const totalPutts = getPuttsForRound(roundState);
 
+    const sg = getSgByCategoryForRound(roundState);
+
     const supabase = getSupabaseServer();
-    const { error } = await supabase.from('rounds').insert({
+    const row = {
       user_id: userId,
       total_score: totalScore,
       total_sg: totalSG,
@@ -64,7 +75,21 @@ export async function POST(request: Request) {
       fir_count: fir.hit,
       gir_count: gir.hit,
       total_putts: totalPutts,
+    };
+
+    // The per-category columns come from an optional migration. Write them
+    // when they exist; if that insert is refused, save the round without them
+    // rather than lose it.
+    let { error } = await supabase.from('rounds').insert({
+      ...row,
+      sg_ott: sg.Tee,
+      sg_app: sg.Approach,
+      sg_arg: sg['Short Game'],
+      sg_putt: sg.Putting,
     });
+    if (error) {
+      ({ error } = await supabase.from('rounds').insert(row));
+    }
 
     if (error) {
       console.error('Supabase rounds POST error:', error);

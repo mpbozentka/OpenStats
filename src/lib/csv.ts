@@ -1,18 +1,22 @@
 import type { RoundState, Hole, Shot } from './types';
 import { BLANK_DISTANCE } from './types';
 
-export function exportRoundToCsv(roundState: RoundState) {
+export type CsvExportResult = { ok: true; filename: string } | { ok: false; reason: string };
+
+/**
+ * Downloads the round as a CSV. Returns why nothing was downloaded instead of
+ * raising a browser alert, so the caller can say it in the app's own voice.
+ */
+export function exportRoundToCsv(roundState: RoundState): CsvExportResult {
   const golferName = roundState.golferName;
   if (!golferName) {
-    alert('No golfer data to export.');
-    return;
+    return { ok: false, reason: 'There is no round to export.' };
   }
 
   const completedHoles = roundState.holes.filter(hole => hole.isCompleted);
 
   if (completedHoles.length === 0) {
-    alert("No completed holes to export.");
-    return;
+    return { ok: false, reason: 'Finish at least one hole and it will be included.' };
   }
 
   const headers = [
@@ -91,8 +95,7 @@ export function exportRoundToCsv(roundState: RoundState) {
   });
 
   if (rows.length === 0) {
-    alert('No shots to export.');
-    return;
+    return { ok: false, reason: 'There are no shots to export.' };
   }
 
   let csvContent = headers.join(',') + '\r\n';
@@ -107,8 +110,11 @@ export function exportRoundToCsv(roundState: RoundState) {
   link.setAttribute('href', url);
   const date = new Date().toISOString().split('T')[0];
   const slug = (roundState.course.name || 'round').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-  link.setAttribute('download', `openstats-${slug}-${date}.csv`);
+  const filename = `openstats-${slug}-${date}.csv`;
+  link.setAttribute('download', filename);
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+  return { ok: true, filename };
 }

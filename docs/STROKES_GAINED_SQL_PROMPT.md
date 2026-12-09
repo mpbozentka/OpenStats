@@ -11,22 +11,24 @@ Classify each shot in `round_state.holes[].shots[]` using `lie`, `startDistance`
 
 | Category | Rule | Round Summary | Dashboard |
 |----------|------|----------------|-----------|
-| **OTT** (Off-the-Tee) | `lie = 'Tee'` **and** `par IN (4, 5)` (exclude Par 3 tee shots) | Sum(SG) for these shots | Avg per round (all-time or filtered) |
-| **APP** (Approach) | Shots intended to hit the green from **> 30 yards**: `lie IN ('Fairway','Rough')` and `startDistance > 30` (or not Green/Tee and distance > 30) | Sum(SG) for these shots | Avg per round |
-| **ARG** (Around-the-Green) | Shots **within 30 yards** of the edge of the green, **excluding putts**: `startDistance <= 30` and `lie != 'Green'` (e.g. Sand, Rough, Fairway) | Sum(SG) for these shots | Avg per round |
 | **PUTT** (Putting) | All shots from the putting surface: `lie = 'Green'` | Sum(SG) for these shots | Avg per round |
+| **OTT** (Off-the-Tee) | `lie = 'Tee'` **and** `par >= 4` | Sum(SG) for these shots | Avg per round |
+| **ARG** (Around-the-Green) | Any other shot from **30 yards or closer**: `lie != 'Green'`, `lie != 'Tee'`, `0 < startDistance <= 30` | Sum(SG) for these shots | Avg per round |
+| **APP** (Approach) | Everything else: shots from **more than 30 yards** off any lie, and tee shots on par 3s | Sum(SG) for these shots | Avg per round |
 
-**Edge cases:**  
-- Treat missing `startDistance` (e.g. sentinel `-1` or null) per your app rules (e.g. exclude from APP/ARG, or use hole yardage for tee).  
-- Par 3 tee shots are often counted as **APP** in many systems; if you prefer that, use: OTT = Tee on Par 4/5 only, APP = Tee on Par 3 + Fairway/Rough from > 30 yards.
+Check the rules in that order; the first one that matches wins. The app applies exactly these rules in `getShotCategory` (`src/lib/scoring.ts`), and the round summary, the stats page and the SQL backfill all agree with it.
+
+**Edge cases:**
+- A shot with no distance entered (sentinel `-1` or null) is an approach, except from `Sand`, where it is taken to be a greenside bunker (ARG).
+- A finished hole's last entry has `startDistance = 0`. It marks the ball going in, is not a stroke, and carries no strokes gained.
 
 ---
 
 ## 2. Round Summary (single round)
 
-- **OTT:** `Sum(shot.strokesGained)` for shots where `lie = 'Tee'` and hole `par IN (4,5)`.
-- **APP:** `Sum(shot.strokesGained)` for shots where approach definition above holds (e.g. `lie IN ('Fairway','Rough')` and `startDistance > 30`).
-- **ARG:** `Sum(shot.strokesGained)` for shots where `startDistance <= 30` and `lie != 'Green'`.
+- **OTT:** `Sum(shot.strokesGained)` for tee shots on holes with `par >= 4`.
+- **APP:** `Sum(shot.strokesGained)` for shots from more than 30 yards off the tee box (any lie), plus par-3 tee shots.
+- **ARG:** `Sum(shot.strokesGained)` for shots where `0 < startDistance <= 30`, `lie != 'Green'` and `lie != 'Tee'`.
 - **PUTT:** `Sum(shot.strokesGained)` for shots where `lie = 'Green'`.
 
 **Display:** One value per category, e.g. `"+1.2"`, `"-0.5"`, etc.
@@ -75,14 +77,14 @@ categorized AS (
     round_id,
     shot->>'lie' AS lie,
     (shot->>'strokesGained')::numeric AS sg,
-    (shot->>'startDistance')::int AS start_distance,
+    (shot->>'startDistance')::numeric AS start_distance,
     par,
     CASE
-      WHEN shot->>'lie' = 'Tee' AND par IN (4, 5) THEN 'OTT'
       WHEN shot->>'lie' = 'Green' THEN 'PUTT'
-      WHEN (shot->>'startDistance')::int <= 30 AND shot->>'lie' != 'Green' THEN 'ARG'
-      WHEN shot->>'lie' IN ('Fairway', 'Rough') AND (shot->>'startDistance')::int > 30 THEN 'APP'
-      WHEN shot->>'lie' = 'Sand' THEN 'ARG'  -- or APP if distance > 30
+      WHEN shot->>'lie' = 'Tee' THEN CASE WHEN par >= 4 THEN 'OTT' ELSE 'APP' END
+      WHEN COALESCE((shot->>'startDistance')::numeric, -1) > 0
+        THEN CASE WHEN (shot->>'startDistance')::numeric <= 30 THEN 'ARG' ELSE 'APP' END
+      WHEN shot->>'lie' = 'Sand' THEN 'ARG'
       ELSE 'APP'
     END AS cat
   FROM shot_expanded
@@ -128,6 +130,6 @@ Run these in the Supabase SQL Editor in order:
 2. **Backfill** – Populate `sg_ott`, `sg_app`, `sg_arg`, `sg_putt` from existing `round_state`: `supabase/backfill_sg_categories.sql`
 3. **View** – Create the dashboard view: `supabase/views/golfer_sg_dashboard.sql`
 
-After that, new rounds should have these columns set by the app when saving; the view gives per-user averages for reporting.
+After that, the app sets these columns on every new round it saves (if the columns are missing it still saves the round, just without them). The view gives per-user averages for reporting. Re-run the backfill whenever the category rules change.
 
 Use this prompt when implementing or reviewing SG aggregation in SQL, app code, or BI tools.
