@@ -37,14 +37,16 @@ Mapping everyday words to lies:
 
 ## Categories
 
-Group every shot into one of four categories (the same rules the OpenStats app uses):
+Put every shot into one of four categories, using the same rules as the OpenStats app. Check
+them in this order:
 
-| Shot hit from | Category |
-|---|---|
-| Tee | Off the Tee |
-| Fairway or Rough | Approach |
-| Sand | Around the Green |
-| Green | Putting |
+1. Hit from the **Green** → **Putting**
+2. Tee shot on a **par 4 or par 5** → **Off the Tee**
+3. Tee shot on a **par 3** → **Approach**
+4. Any other shot from **30 yards or closer**, from any lie → **Around the Green**
+5. Everything else → **Approach**
+
+If a bunker shot has no distance, treat it as a greenside bunker (Around the Green).
 
 ## Reading the golfer's shots
 

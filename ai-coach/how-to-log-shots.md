@@ -60,8 +60,8 @@ on approach, around the green and putting, and the one thing to work on.
 | | |
 |---|---|
 | Score | 37 (+1) |
-| Off the Tee | −2.10 |
-| Approach | −1.00 |
+| Off the Tee | −1.54 |
+| Approach | −1.56 |
 | Around the Green | +0.33 |
 | Putting | +0.47 |
 | **Total strokes gained** | **−2.30** |
