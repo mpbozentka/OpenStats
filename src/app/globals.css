@@ -66,11 +66,31 @@
 
   html {
     color-scheme: dark;
+    /* The grey flash on tap reads as lag on a keypad-heavy screen. */
+    -webkit-tap-highlight-color: transparent;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
   }
 
   body {
     @apply bg-background text-foreground;
+    min-height: 100vh;
+    min-height: 100dvh;
     -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  ::selection {
+    background: hsl(var(--accent) / 0.35);
+    color: hsl(var(--foreground));
+  }
+
+  /* No double-tap zoom delay on anything tappable. */
+  button,
+  a,
+  [role='button'] {
+    touch-action: manipulation;
   }
 
   /* Numbers should never reflow as they tick up. */
@@ -83,9 +103,30 @@
 @layer components {
   /* ---- Gradient grounds ------------------------------------------------ */
 
-  .ground {
-    @apply relative min-h-screen w-full;
-    background-attachment: fixed;
+  /* One fixed layer per ground sits behind the whole app and cross-fades
+     when the screen changes. Fixed layers (rather than
+     background-attachment: fixed) stay put on iOS and never repaint on
+     scroll. */
+  .ground-layer {
+    position: fixed;
+    inset: 0 0 auto 0;
+    height: 100vh;
+    height: 100lvh;
+    z-index: 0;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 700ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .ground-layer[data-active='true'] {
+    opacity: 1;
+  }
+
+  /* Every screen's content column. */
+  .screen {
+    @apply relative z-10 w-full;
+    min-height: 100vh;
+    min-height: 100dvh;
   }
 
   /* Active round: deep fairway green into a low evening teal. */
@@ -114,10 +155,14 @@
 
   /* ---- Glass ----------------------------------------------------------- */
 
+  /* The blur goes through Tailwind's backdrop utilities on purpose. A
+     hand-written `backdrop-filter` next to its -webkit- twin gets collapsed
+     to the prefixed one by the CSS optimiser, and Chrome then shows no blur
+     at all. */
+
   .glass {
-    @apply relative rounded-3xl border border-white/15 bg-white/[0.07];
-    backdrop-filter: blur(28px) saturate(140%);
-    -webkit-backdrop-filter: blur(28px) saturate(140%);
+    @apply relative rounded-3xl border border-white/15 bg-white/[0.07]
+           backdrop-blur-[28px] backdrop-saturate-[1.4];
     box-shadow:
       0 1px 0 0 hsl(0 0% 100% / 0.12) inset,
       0 18px 45px -20px hsl(0 0% 0% / 0.65);
@@ -125,12 +170,19 @@
 
   /* For panels that carry the primary content of a screen. */
   .glass-strong {
-    @apply relative rounded-3xl border border-white/20 bg-white/[0.12];
-    backdrop-filter: blur(36px) saturate(150%);
-    -webkit-backdrop-filter: blur(36px) saturate(150%);
+    @apply relative rounded-3xl border border-white/20 bg-white/[0.12]
+           backdrop-blur-[36px] backdrop-saturate-150;
     box-shadow:
       0 1px 0 0 hsl(0 0% 100% / 0.18) inset,
       0 24px 60px -24px hsl(0 0% 0% / 0.7);
+  }
+
+  /* Repeated list rows. Same look as .glass over a smooth ground, without a
+     backdrop filter per row, which is what makes long lists stutter on
+     phones. */
+  .glass-row {
+    @apply relative rounded-2xl border border-white/[0.12] bg-white/[0.07];
+    box-shadow: 0 1px 0 0 hsl(0 0% 100% / 0.1) inset;
   }
 
   /* Inset wells: keypads, segmented tracks, list rows. */
@@ -143,6 +195,25 @@
     @apply transition-colors duration-200 hover:bg-white/[0.14];
   }
 
+  /* Floating bars that sit over scrolling content (bottom nav, shot
+     actions). Denser than a panel so text underneath never bleeds through. */
+  .glass-bar {
+    @apply relative rounded-3xl border border-white/20 backdrop-blur-[28px] backdrop-saturate-[1.6];
+    background: hsl(210 30% 12% / 0.72);
+    box-shadow:
+      0 1px 0 0 hsl(0 0% 100% / 0.16) inset,
+      0 18px 50px -12px hsl(0 0% 0% / 0.8);
+  }
+
+  /* Dialogs, menus and toasts: opaque enough to read over anything. */
+  .glass-overlay {
+    @apply rounded-3xl border border-white/15 text-foreground backdrop-blur-[28px] backdrop-saturate-150;
+    background: hsl(215 28% 13% / 0.94);
+    box-shadow:
+      0 1px 0 0 hsl(0 0% 100% / 0.14) inset,
+      0 30px 80px -20px hsl(0 0% 0% / 0.85);
+  }
+
   /* ---- Typography ------------------------------------------------------ */
 
   /* Tiny monospace labels above every stat. */
@@ -152,6 +223,12 @@
 
   .label-micro-strong {
     @apply font-mono text-xs font-semibold uppercase tracking-[0.16em] text-white/80;
+  }
+
+  /* Sentence-length helper text. Sans, because monospace is for labels and
+     numbers, not for reading. */
+  .hint {
+    @apply text-[0.8125rem] leading-snug text-white/55;
   }
 
   /* The oversized readouts. Pair with .stat-unit for the trailing unit. */
@@ -174,8 +251,9 @@
   }
 
   .segmented-item {
-    @apply flex-1 rounded-xl px-3 py-2 text-center font-mono text-xs font-semibold uppercase
-           tracking-[0.1em] text-white/60 transition-all duration-200;
+    @apply min-w-0 flex-1 rounded-xl px-1.5 py-2.5 text-center font-mono text-xs font-semibold uppercase
+           tracking-[0.1em] text-white/60 outline-none transition-all duration-200
+           focus-visible:ring-2 focus-visible:ring-accent/80;
   }
 
   .segmented-item[data-active='true'] {
@@ -186,16 +264,50 @@
     @apply bg-white/10 text-white/85;
   }
 
+  /* Tighter track for the 3 / 4 / 5 par picker. */
+  .segmented-compact {
+    @apply gap-0.5 p-0.5;
+  }
+
+  .segmented-compact .segmented-item {
+    @apply rounded-[0.7rem] px-1 py-2 text-[0.8125rem] tracking-normal tabular;
+  }
+
   /* Primary action. */
   .btn-solid {
     @apply rounded-2xl bg-primary font-semibold text-primary-foreground transition-all duration-200
-           hover:brightness-110 active:scale-[0.985] disabled:opacity-40;
-    box-shadow: 0 10px 30px -12px hsl(var(--primary) / 0.8);
+           hover:brightness-110 active:scale-[0.985]
+           disabled:pointer-events-none disabled:opacity-40 disabled:shadow-none;
+    box-shadow:
+      0 1px 0 0 hsl(0 0% 100% / 0.25) inset,
+      0 10px 30px -12px hsl(var(--primary) / 0.8);
   }
 
   .btn-glass {
     @apply rounded-2xl border border-white/20 bg-white/10 font-semibold text-white
-           transition-all duration-200 hover:bg-white/[0.18] active:scale-[0.985];
+           transition-all duration-200 hover:bg-white/[0.18] active:scale-[0.985]
+           disabled:pointer-events-none disabled:opacity-35;
+  }
+
+  /* Destructive confirmation. */
+  .btn-danger {
+    @apply rounded-2xl bg-destructive font-semibold text-destructive-foreground transition-all
+           duration-200 hover:brightness-110 active:scale-[0.985];
+  }
+
+  /* Square icon button: back, stats, end round. 44px, the smallest target
+     that is comfortable with a glove on. */
+  .btn-icon {
+    @apply glass-well flex size-11 shrink-0 items-center justify-center text-white/75
+           transition-colors duration-200 hover:bg-white/10 hover:text-white;
+  }
+
+  /* Text inputs. */
+  .field-input {
+    @apply w-full rounded-2xl border border-white/15 bg-black/25 px-4 py-3 text-base text-white
+           outline-none transition-colors duration-200 placeholder:text-white/30
+           hover:border-white/25 focus:border-accent/70 focus:bg-black/35
+           focus:ring-2 focus:ring-accent/25;
   }
 
   /* Focus ring that reads on glass. */
@@ -214,6 +326,24 @@
     scrollbar-width: none;
   }
 
+  /* Fades the ends of a horizontal scroller so it is obvious there is more. */
+  .fade-x {
+    -webkit-mask-image: linear-gradient(
+      90deg,
+      transparent 0,
+      #000 1.25rem,
+      #000 calc(100% - 1.25rem),
+      transparent 100%
+    );
+    mask-image: linear-gradient(
+      90deg,
+      transparent 0,
+      #000 1.25rem,
+      #000 calc(100% - 1.25rem),
+      transparent 100%
+    );
+  }
+
   .text-gain {
     color: hsl(var(--gain));
   }
@@ -222,9 +352,13 @@
     color: hsl(var(--loss));
   }
 
-  /* Safe-area padding for the bottom nav on notched phones. */
+  /* Safe-area padding for bars pinned to the bottom on notched phones. */
   .pb-safe {
     padding-bottom: max(1rem, env(safe-area-inset-bottom));
+  }
+
+  .pt-safe {
+    padding-top: max(1.5rem, env(safe-area-inset-top));
   }
 }
 
@@ -235,5 +369,6 @@
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }
