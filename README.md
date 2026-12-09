@@ -6,6 +6,29 @@ Most strokes gained tools are tied to a course database, a club, or a subscripti
 isn't. It ships with **no course data at all**: you describe your own course once (or as you
 play), and every shot is scored against Mark Broadie's baseline expected-strokes tables.
 
+## Start here: pick how you want to use it
+
+| | **OpenStats Coach** (no coding) | **The full app** (for developers) |
+|---|---|---|
+| What it is | Your own strokes gained assistant inside ChatGPT, Claude, or Gemini | A web app you host yourself |
+| Setup | About 5 minutes of copy and paste | Node.js, Clerk, and Supabase accounts |
+| How you log shots | Type or say them in plain English | Tap them into the app on your phone |
+| Same math? | Yes, the exact same baseline numbers | Yes |
+
+### OpenStats Coach: no coding needed
+
+👉 **[Set it up in ChatGPT, Claude, or Gemini](ai-coach/README.md)**
+
+You copy one set of instructions and one file into your chatbot. After a round you send it your
+shots, like this:
+
+```
+1 P4: T385, F142, G22, G3, in
+```
+
+and it sends back your score, strokes gained off the tee, on approach, around the green, and
+putting, plus the one thing to work on. See [how to log your shots](ai-coach/how-to-log-shots.md).
+
 ## How it works
 
 Strokes gained is calculated from **each shot's lie and distance to the hole**, never from the
@@ -13,7 +36,7 @@ scorecard. Hit a shot from 150 yards in the fairway to 18 feet on the green, and
 the expected strokes from both positions — the difference, minus the stroke you took, is what you
 gained or lost. That means yardages and pars are conveniences for scoring, not requirements.
 
-## Features
+## App features
 
 - **Bring your own course.** Two ways to set one up:
   - **Quick start** — name it, pick 9 or 18 holes, and go. Enter each hole's par and yardage on
@@ -33,7 +56,11 @@ gained or lost. That means yardages and pars are conveniences for scoring, not r
 - **Optional AI insight** — one sentence about what stood out. Skipped entirely if you don't set
   an API key.
 
-## Tech stack
+## Run the full app (for developers)
+
+Everything below is only needed if you want to host the web app yourself.
+
+### Tech stack
 
 - **Next.js 15** (App Router) + **React 19**
 - **Tailwind CSS** + **Radix UI** primitives
@@ -42,9 +69,9 @@ gained or lost. That means yardages and pars are conveniences for scoring, not r
 - **Recharts** — trend chart
 - **Genkit / Gemini** — optional round insight
 
-## Setup
+### Setup
 
-### 1. Install
+#### 1. Install
 
 ```bash
 git clone https://github.com/mpbozentka/OpenStats.git
@@ -52,7 +79,7 @@ cd OpenStats
 npm install
 ```
 
-### 2. Environment variables
+#### 2. Environment variables
 
 Create `.env.local` in the project root:
 
@@ -72,7 +99,7 @@ SUPABASE_SERVICE_ROLE_KEY=eyJ...
   Leave it out and the round summary falls back to a locally computed insight — no AI code is
   even loaded.
 
-### 3. Run
+#### 3. Run
 
 ```bash
 npm run dev
@@ -80,7 +107,7 @@ npm run dev
 
 Then open [http://localhost:9002](http://localhost:9002).
 
-## Scripts
+### Scripts
 
 | Command              | Description                    |
 |----------------------|--------------------------------|
@@ -90,8 +117,9 @@ Then open [http://localhost:9002](http://localhost:9002).
 | `npm run lint`       | ESLint                         |
 | `npm run typecheck`  | TypeScript, no emit            |
 | `npm run genkit:dev` | Genkit dev server (optional)   |
+| `npm run build:ai-coach` | Rebuild the chatbot kit's tables from `strokes-gained.ts` |
 
-## Project structure
+### Project structure
 
 ```
 src/
@@ -106,6 +134,8 @@ src/
     rounds-storage.ts   Supabase read/write via the API routes
   ai/             Optional Genkit flow for the round insight
 supabase/         SQL for the rounds table and helper views
+ai-coach/         No-code chatbot kit (instructions + baseline tables)
+scripts/          build-ai-coach.mjs regenerates the kit from the app's tables
 ```
 
 ## Notes
